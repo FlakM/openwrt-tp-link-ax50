@@ -459,7 +459,8 @@ mac80211_hostapd_setup_base() {
 			he_spr_srg_obss_pd_min_offset \
 			he_spr_srg_obss_pd_max_offset \
 			he_bss_color:128 \
-			he_bss_color_enabled:1
+			he_bss_color_enabled:1 \
+			he_rts_threshold:-1
 		json_get_values he_spr_srg_bss_colors he_spr_srg_bss_colors
 		json_get_values he_spr_srg_partial_bssid he_spr_srg_partial_bssid
 
@@ -508,7 +509,7 @@ mac80211_hostapd_setup_base() {
 
 
 		append base_cfg "he_default_pe_duration=4" "$N"
-		append base_cfg "he_rts_threshold=1023" "$N"
+		[ "$he_rts_threshold" != "-1" ] && append base_cfg "he_rts_threshold=$he_rts_threshold" "$N"
 		append base_cfg "he_mu_edca_qos_info_param_count=0" "$N"
 		append base_cfg "he_mu_edca_qos_info_q_ack=0" "$N"
 		append base_cfg "he_mu_edca_qos_info_queue_request=0" "$N"
