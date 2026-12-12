@@ -1446,28 +1446,28 @@ int wave600_send_set_wmm_params(struct wave600_radio *radio)
 
 	/*
 	 * Default WMM / EDCA parameters for Access Categories (vendor core_pdb_def.h / core_config.c):
-	 * Index 0 = BE (Best Effort):  cwmin=4 (15), cwmax=10 (1023), aifs=3, txop=0
-	 * Index 1 = BK (Background):   cwmin=4 (15), cwmax=10 (1023), aifs=7, txop=0
-	 * Index 2 = VI (Video):        cwmin=3 (7),  cwmax=4 (15),   aifs=2, txop=94 (3008us/32)
-	 * Index 3 = VO (Voice):        cwmin=2 (3),  cwmax=3 (7),    aifs=2, txop=47 (1504us/32)
+	 * UMI carries contention-window values, not the ECW exponents in a WMM IE.
+	 * The vendor conf_tx path copies ieee80211_tx_queue_params.cw_min/max
+	 * directly to u16CWmin/max. Use (1 << ECW) - 1 here as mac80211 does.
+	 * BE/BK: CW=15..1023, VI: CW=7..15, VO: CW=3..7.
 	 */
-	p.ac[0].cw_min = cpu_to_le16(4);
-	p.ac[0].cw_max = cpu_to_le16(10);
+	p.ac[0].cw_min = cpu_to_le16(15);
+	p.ac[0].cw_max = cpu_to_le16(1023);
 	p.ac[0].txop_limit = 0;
 	p.ac[0].aifsn = 3;
 
-	p.ac[1].cw_min = cpu_to_le16(4);
-	p.ac[1].cw_max = cpu_to_le16(10);
+	p.ac[1].cw_min = cpu_to_le16(15);
+	p.ac[1].cw_max = cpu_to_le16(1023);
 	p.ac[1].txop_limit = 0;
 	p.ac[1].aifsn = 7;
 
-	p.ac[2].cw_min = cpu_to_le16(3);
-	p.ac[2].cw_max = cpu_to_le16(4);
+	p.ac[2].cw_min = cpu_to_le16(7);
+	p.ac[2].cw_max = cpu_to_le16(15);
 	p.ac[2].txop_limit = cpu_to_le16(94);
 	p.ac[2].aifsn = 2;
 
-	p.ac[3].cw_min = cpu_to_le16(2);
-	p.ac[3].cw_max = cpu_to_le16(3);
+	p.ac[3].cw_min = cpu_to_le16(3);
+	p.ac[3].cw_max = cpu_to_le16(7);
 	p.ac[3].txop_limit = cpu_to_le16(47);
 	p.ac[3].aifsn = 2;
 
