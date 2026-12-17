@@ -2991,6 +2991,81 @@ void grx500_dcdp_unregister_radio(struct grx500_dcdp_port *port)
 }
 EXPORT_SYMBOL_GPL(grx500_dcdp_unregister_radio);
 
+static void grx500_dcdp_reset_dqm_cpu_port(struct grx500_datapath *dp,
+					   u32 tmu_port)
+{
+	void __iomem *dqm = dp->base[GRX500_DQM];
+	u32 off = tmu_port * GRX500_CBM_CPU_PORT_STRIDE;
+	u32 i;
+
+	__raw_writel(0, dqm + GRX500_DQM_CPU_CFG + off);
+	wmb();
+	__raw_writel(0x1fU, dqm + GRX500_DQM_CPU_DPTR + off);
+	__raw_writel(0, dqm + GRX500_DQM_CPU_RESV2_0 + off);
+	__raw_writel(0, dqm + GRX500_DQM_CPU_DQPC + off);
+	__raw_writel(0, dqm + GRX500_DQM_CPU_BPRC + off);
+	wmb();
+	for (i = 0; i < 32; i++) {
+		void __iomem *d = dqm + GRX500_DQM_CPU_DESC + off + i * 16;
+
+		__raw_writel(0, d + 0);
+		__raw_writel(0, d + 4);
+		__raw_writel(0, d + 8);
+		__raw_writel(0, d + 12);
+	}
+	__raw_writel(0x107U | ((tmu_port & 0x1fU) << 16),
+		     dqm + GRX500_DQM_CPU_CFG + off);
+	wmb();
+}
+
+int grx500_dcdp_reset_port(struct grx500_dcdp_port *port)
+{
+	struct grx500_datapath *dp = READ_ONCE(g_grx500_dp);
+	int ret = 0;
+
+	if (!dp || !port)
+		return 0;
+
+	mutex_lock(&dp->dcdp_lock);
+	if (!port->active || port->shared_res) {
+		mutex_unlock(&dp->dcdp_lock);
+		return 0;
+	}
+
+	grx500_umt_enable(port->umt_id, port->ep_id, false);
+
+	if (port->dma_ch_open) {
+		ltq_dma_chan_close(port->dma_ch);
+		ltq_dma_chan_reset(port->dma_ch);
+	}
+
+	if (port->rx_out.virt)
+		memset(port->rx_out.virt, 0,
+		       (size_t)port->rx_out.entries * port->rx_out.entry_size);
+
+	grx500_dcdp_reset_dqm_cpu_port(dp, port->tmu_port);
+
+	if (port->dma_ch_open) {
+		ret = ltq_dma_chan_open(port->dma_ch);
+		if (ret) {
+			dev_err(dp->dev,
+				"DCDP reset: ltq_dma_chan_open(ch=%u) failed: %d\n",
+				port->dma_ch, ret);
+			port->dma_ch_open = false;
+			mutex_unlock(&dp->dcdp_lock);
+			return ret;
+		}
+	}
+
+	ret = grx500_umt_enable(port->umt_id, port->ep_id, true);
+	if (ret)
+		dev_err(dp->dev, "DCDP reset: umt_enable failed: %d\n", ret);
+
+	mutex_unlock(&dp->dcdp_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(grx500_dcdp_reset_port);
+
 int grx500_dcdp_xmit(struct grx500_dcdp_port *port, u16 subif_id,
 		     struct sk_buff *skb)
 {
