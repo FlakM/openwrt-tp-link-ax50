@@ -580,7 +580,7 @@ int wave600_set_country(struct wave600_dev *wdev, const char *alpha2)
 	/* If any AP is running, refresh TPC with the new country limits */
 	for (r = 0; r < 2; r++) {
 		struct wave600_radio *radio = &wdev->radios[r];
-		if (radio->ap_started)
+		if (wave600_radio_any_ap_started(radio))
 			wave600_send_tpc_config(radio, (u8)radio->ap_channel, (r == 1));
 	}
 
@@ -632,8 +632,7 @@ int wave600_send_cca_threshold(struct wave600_radio *radio)
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_CCA_TH_REQ,
 				    WAVE600_MC_MAN_CCA_TH_CFM,
-				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), NULL, 0, 5000, 0);
 	if (ret) {
 		dev_warn(wdev->dev, "Radio %u CCA_TH (0x0468) failed: %d\n",
 			 radio->radio_idx, ret);
@@ -662,8 +661,7 @@ int wave600_send_bf_mode(struct wave600_radio *radio, u8 bf_mode)
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_BF_MODE_CONFIG_REQ,
 				    WAVE600_MC_MAN_BF_MODE_CONFIG_CFM,
-				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), NULL, 0, 5000, 0);
 	if (ret) {
 		dev_warn(wdev->dev, "Radio %u BF_MODE (0x046C) mode=%u failed: %d\n",
 			 radio->radio_idx, bf_mode, ret);
@@ -688,8 +686,7 @@ int wave600_send_he_mu_operation(struct wave600_radio *radio, u8 enable_he_mu)
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_HE_MU_OPERATION_CONFIG_REQ,
 				    WAVE600_MC_MAN_HE_MU_OPERATION_CONFIG_CFM,
-				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), NULL, 0, 5000, 0);
 	if (ret) {
 		dev_warn(wdev->dev, "Radio %u HE_MU_OPERATION (0x047A) enable=%u failed: %d\n",
 			 radio->radio_idx, enable_he_mu, ret);
@@ -718,8 +715,7 @@ int wave600_send_txop_mode(struct wave600_radio *radio, u32 sid, u8 mode)
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_SET_TXOP_CONFIG_REQ,
 				    WAVE600_MC_MAN_SET_TXOP_CONFIG_CFM,
-				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), NULL, 0, 5000, 0);
 	if (ret) {
 		dev_warn(wdev->dev, "Radio %u TXOP (0x0475) sid=%u mode=%u failed: %d\n",
 			 radio->radio_idx, sid, mode, ret);
@@ -736,17 +732,18 @@ int wave600_send_txop_mode(struct wave600_radio *radio, u32 sid, u8 mode)
  * Enables Block Ack and A-MSDU in firmware ARC for the VAP.
  * Window size 64 matches standard 802.11n/ac/ax BA agreement.
  */
-int wave600_send_ts_vap_configure(struct wave600_radio *radio,
+int wave600_send_ts_vap_configure(struct wave600_vap *vap,
 				  u8 enable_ba, u8 amsdu_support,
 				  u32 window_size)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_ts_vap_configure p;
 	int ret;
 
 	memset(&p, 0, sizeof(p));
 	p.get_set_op = W600_API_SET_OPERATION;
-	p.vap_id = radio->vap_id;
+	p.vap_id = vap->vap_id;
 	p.enable_ba = enable_ba;
 	p.amsdu_support = amsdu_support;
 	p.window_size = cpu_to_le32(window_size);
@@ -755,15 +752,15 @@ int wave600_send_ts_vap_configure(struct wave600_radio *radio,
 				    WAVE600_UM_MAN_TS_VAP_CONFIGURE_REQ,
 				    WAVE600_MC_MAN_TS_VAP_CONFIGURE_CFM,
 				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret) {
-		dev_warn(wdev->dev, "Radio %u TS_VAP_CONFIGURE (0x0465) failed: %d\n",
-			 radio->radio_idx, ret);
+		dev_warn(wdev->dev, "Radio %u VAP %u TS_VAP_CONFIGURE (0x0465) failed: %d\n",
+			 radio->radio_idx, vap->vap_id, ret);
 		return ret;
 	}
 
-	dev_info(wdev->dev, "Radio %u TS_VAP_CONFIGURE (0x0465): BA=%u AMSDU=%u win=%u\n",
-		 radio->radio_idx, enable_ba, amsdu_support, window_size);
+	dev_info(wdev->dev, "Radio %u VAP %u TS_VAP_CONFIGURE (0x0465): BA=%u AMSDU=%u win=%u\n",
+		 radio->radio_idx, vap->vap_id, enable_ba, amsdu_support, window_size);
 	return 0;
 }
 
@@ -786,8 +783,7 @@ int wave600_send_power_limit_offset_radio(struct wave600_radio *radio,
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_SET_POWER_LIMIT_REQ,
 				    WAVE600_MC_MAN_SET_POWER_LIMIT_CFM,
-				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), NULL, 0, 5000, 0);
 	if (ret) {
 		dev_warn(wdev->dev, "Radio %u SET_POWER_LIMIT (0x045F) offset=%u dBm failed: %d\n",
 			 radio->radio_idx, offset_dbm, ret);
@@ -868,8 +864,7 @@ int wave600_send_set_chan(struct wave600_radio *radio, u8 chan, u8 width,
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_SET_CHAN_REQ,
 				    WAVE600_MC_SET_CHAN_CFM,
-				    &p, sizeof(p), &cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), &cfm, sizeof(cfm), 5000, 0);
 	if (ret)
 		return ret;
 
@@ -895,10 +890,11 @@ int wave600_send_set_chan(struct wave600_radio *radio, u8 chan, u8 width,
 	return 0;
 }
 
-int wave600_send_set_bss(struct wave600_radio *radio,
+int wave600_send_set_bss(struct wave600_vap *vap,
 			 struct cfg80211_ap_settings *settings,
 			 bool is_5g)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_set_bss p;
 	const u8 *rates = is_5g ? wave600_rates_5g : wave600_rates_2g;
@@ -912,7 +908,7 @@ int wave600_send_set_bss(struct wave600_radio *radio,
 	 * copies the payload verbatim). */
 	p.beacon_interval = cpu_to_le16(beacon_int);
 	p.dtim_interval = cpu_to_le16(dtim_int);
-	p.vap_id = radio->vap_id;
+	p.vap_id = vap->vap_id;
 	p.slot_time = 1;	/* short slot for OFDM */
 	p.use_short_preamble = 1;
 	memcpy(p.rates, rates, rates_len);
@@ -971,7 +967,7 @@ int wave600_send_set_bss(struct wave600_radio *radio,
 				     WAVE600_UM_BSS_SET_BSS_REQ,
 				     WAVE600_MC_BSS_SET_BSS_CFM,
 				     &p, sizeof(p), NULL, 0, 5000,
-				     radio->vap_id);
+				     vap->vap_id);
 }
 
 /* Initial basic rates for ADD_VAP (vendor core_pdb_def.h / core.c:2329-2348:
@@ -979,16 +975,17 @@ int wave600_send_set_bss(struct wave600_radio *radio,
 static const u8 wave600_add_vap_rates_2g[] = { 12, 24, 48 };
 static const u8 wave600_add_vap_rates_5g[] = { 12, 24, 48 };
 
-int wave600_send_add_vap(struct wave600_radio *radio, bool is_5g)
+int wave600_send_add_vap(struct wave600_vap *vap, bool is_5g)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_add_vap p;
 	const u8 *rates = is_5g ? wave600_add_vap_rates_5g : wave600_add_vap_rates_2g;
 	u8 rates_len = is_5g ? sizeof(wave600_add_vap_rates_5g) : sizeof(wave600_add_vap_rates_2g);
 
 	memset(&p, 0, sizeof(p));
-	memcpy(p.bssid, radio->ndev->dev_addr, ETH_ALEN);
-	p.vap_id = radio->vap_id;
+	memcpy(p.bssid, vap->ndev->dev_addr, ETH_ALEN);
+	p.vap_id = vap->vap_id;
 	p.operation_mode = 0;	/* OPERATION_MODE_NORMAL */
 	memcpy(p.rates, rates, rates_len);
 	p.rates_len = rates_len;
@@ -1015,14 +1012,15 @@ int wave600_send_add_vap(struct wave600_radio *radio, bool is_5g)
 				     WAVE600_UM_MAN_ADD_VAP_REQ,
 				     WAVE600_MC_MAN_ADD_VAP_CFM,
 				     &p, sizeof(p), NULL, 0, 5000,
-				     radio->vap_id);
+				     vap->vap_id);
 }
 
 /* Vendor mtlk_mbss_send_vap_db_add (core.c): register the VAP index in the
  * firmware VAP DB before any activation. CFM returns u16Status at payload
  * offset 2 (UMI_VAP_DB_OP). */
-int wave600_send_vap_db_add(struct wave600_radio *radio)
+int wave600_send_vap_db_add(struct wave600_vap *vap)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_vap_db_op p;
 	u8 cfm[4] = { 0 };
@@ -1031,20 +1029,20 @@ int wave600_send_vap_db_add(struct wave600_radio *radio)
 
 	memset(&p, 0, sizeof(p));
 	p.operation_code = W600_VAP_OPERATION_ADD;
-	p.vap_idx = radio->vap_id;
+	p.vap_idx = vap->vap_id;
 
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_VAP_DB_REQ,
 				    WAVE600_MC_MAN_VAP_DB_CFM,
 				    &p, sizeof(p), cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret)
 		return ret;
 
 	status = (u16)(cfm[2] | (cfm[3] << 8));
 	if (status != W600_UMI_OK) {
-		dev_err(wdev->dev, "Radio %u VAP_DB ADD: FW rejected (status=0x%04x)\n",
-			radio->radio_idx, status);
+		dev_err(wdev->dev, "Radio %u VAP %u VAP_DB ADD: FW rejected (status=0x%04x)\n",
+			radio->radio_idx, vap->vap_id, status);
 		return -EIO;
 	}
 	return 0;
@@ -1052,8 +1050,9 @@ int wave600_send_vap_db_add(struct wave600_radio *radio)
 
 /* Vendor mtlk_mbss_send_vap_db_del (core.c:2962): unregister the VAP index
  * from the firmware VAP DB when tearing down an AP interface. */
-int wave600_send_vap_db_del(struct wave600_radio *radio)
+int wave600_send_vap_db_del(struct wave600_vap *vap)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_vap_db_op p;
 	u8 cfm[4] = { 0 };
@@ -1062,20 +1061,20 @@ int wave600_send_vap_db_del(struct wave600_radio *radio)
 
 	memset(&p, 0, sizeof(p));
 	p.operation_code = W600_VAP_OPERATION_DEL;
-	p.vap_idx = radio->vap_id;
+	p.vap_idx = vap->vap_id;
 
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_VAP_DB_REQ,
 				    WAVE600_MC_MAN_VAP_DB_CFM,
 				    &p, sizeof(p), cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret)
 		return ret;
 
 	status = (u16)(cfm[2] | (cfm[3] << 8));
 	if (status != W600_UMI_OK) {
-		dev_warn(wdev->dev, "Radio %u VAP_DB DEL: FW rejected (status=0x%04x)\n",
-			 radio->radio_idx, status);
+		dev_warn(wdev->dev, "Radio %u VAP %u VAP_DB DEL: FW rejected (status=0x%04x)\n",
+			 radio->radio_idx, vap->vap_id, status);
 		return -EIO;
 	}
 	return 0;
@@ -1083,8 +1082,9 @@ int wave600_send_vap_db_del(struct wave600_radio *radio)
 
 /* Vendor mtlk_set_mib_value_raw (mtlkmib.c): payload is always the full
  * UMI_MIB (object id + status + 80-byte MIB_VALUE union). */
-static int wave600_send_mib(struct wave600_radio *radio, u16 object_id,
-			    const void *value, size_t value_len)
+static int wave600_send_mib_vap(struct wave600_radio *radio, u8 vap_id,
+				u16 object_id, const void *value,
+				size_t value_len)
 {
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_mib p;
@@ -1105,17 +1105,23 @@ static int wave600_send_mib(struct wave600_radio *radio, u16 object_id,
 				    WAVE600_UM_MAN_SET_MIB_REQ,
 				    WAVE600_MC_MAN_SET_MIB_CFM,
 				    &p, sizeof(p), cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    vap_id);
 	if (ret)
 		return ret;
 
 	status = (u16)(cfm[2] | (cfm[3] << 8));
 	if (status != W600_UMI_OK) {
-		dev_err(wdev->dev, "Radio %u SET_MIB 0x%04x: FW rejected (status=0x%04x)\n",
-			radio->radio_idx, object_id, status);
+		dev_err(wdev->dev, "Radio %u VAP %u SET_MIB 0x%04x: FW rejected (status=0x%04x)\n",
+			radio->radio_idx, vap_id, object_id, status);
 		return -EIO;
 	}
 	return 0;
+}
+
+static int wave600_send_mib(struct wave600_radio *radio, u16 object_id,
+			    const void *value, size_t value_len)
+{
+	return wave600_send_mib_vap(radio, 0, object_id, value, value_len);
 }
 
 /* Vendor mtlk_mib_set_pre_activate (mib_osdep.c): common physical
@@ -1160,10 +1166,10 @@ int wave600_send_mib_spectrum_mode(struct wave600_radio *radio, u8 width)
 
 /* Vendor mtlk_set_vap_mibs (mib_osdep.c): MIB_IEEE_ADDRESS carries the
  * interface MAC before VAP activation. */
-int wave600_send_mib_ieee_addr(struct wave600_radio *radio)
+int wave600_send_mib_ieee_addr(struct wave600_vap *vap)
 {
-	return wave600_send_mib(radio, W600_MIB_IEEE_ADDRESS,
-				radio->ndev->dev_addr, ETH_ALEN);
+	return wave600_send_mib_vap(vap->radio, vap->vap_id, W600_MIB_IEEE_ADDRESS,
+				    vap->ndev->dev_addr, ETH_ALEN);
 }
 
 /*
@@ -1174,10 +1180,11 @@ int wave600_send_mib_ieee_addr(struct wave600_radio *radio)
  * confirmations carry no real state and every "confirmed" message in the
  * AP bring-up sequence is suspect (2026-10-31 diagnostic session).
  */
-void wave600_diag_mib_readback(struct wave600_radio *radio, u16 object_id,
+void wave600_diag_mib_readback(struct wave600_vap *vap, u16 object_id,
 			       const void *written, size_t written_len,
 			       const char *what)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_mib p;
 	struct wave600_umi_mib cfm;
@@ -1191,7 +1198,7 @@ void wave600_diag_mib_readback(struct wave600_radio *radio, u16 object_id,
 				    WAVE600_UM_MAN_GET_MIB_REQ,
 				    WAVE600_MC_MAN_GET_MIB_CFM,
 				    &p, sizeof(p), &cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret) {
 		dev_dbg(wdev->dev,
 			"Radio %u: GET_MIB 0x%04x (%s): request failed: %d\n",
@@ -1221,8 +1228,7 @@ int wave600_send_enable_radio(struct wave600_radio *radio, u32 on)
 	return wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				     WAVE600_UM_MAN_ENABLE_RADIO_REQ,
 				     WAVE600_MC_MAN_ENABLE_RADIO_CFM,
-				     &p, sizeof(p), NULL, 0, 5000,
-				     radio->vap_id);
+				     &p, sizeof(p), NULL, 0, 5000, 0);
 }
 
 /* Vendor _mtlk_reload_tpc_g5_g6 (mtlk_eeprom.c): for every antenna with
@@ -1311,8 +1317,7 @@ int wave600_send_tpc_ant_params(struct wave600_radio *radio, u8 chan, bool is_5g
 			ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 						    WAVE600_UM_MAN_SET_TPC_ANT_PARAMS_REQ,
 						    WAVE600_MC_MAN_SET_TPC_ANT_PARAMS_CFM,
-						    &p, sizeof(p), NULL, 0, 5000,
-						    radio->vap_id);
+						    &p, sizeof(p), NULL, 0, 5000, 0);
 			if (ret) {
 				dev_warn(wdev->dev, "Radio %u SET_TPC_ANT_PARAMS (ant %d) failed: %d\n",
 					 radio->radio_idx, a, ret);
@@ -1389,8 +1394,7 @@ int wave600_send_tpc_config(struct wave600_radio *radio, u8 chan, bool is_5g)
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_SET_TPC_CONFIG_REQ,
 				    WAVE600_MC_MAN_SET_TPC_CONFIG_CFM,
-				    &p, sizeof(p), NULL, 0, 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), NULL, 0, 5000, 0);
 	if (ret) {
 		dev_err(wdev->dev, "Radio %u SET_TPC_CONFIG failed: %d\n", radio->radio_idx, ret);
 		return ret;
@@ -1419,8 +1423,7 @@ int wave600_send_pre_activate(struct wave600_radio *radio)
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_MBSS_PRE_ACTIVATE_REQ,
 				    WAVE600_MC_MAN_MBSS_PRE_ACTIVATE_CFM,
-				    &p, sizeof(p), cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    &p, sizeof(p), cfm, sizeof(cfm), 5000, 0);
 	if (ret)
 		return ret;
 
@@ -1434,15 +1437,16 @@ int wave600_send_pre_activate(struct wave600_radio *radio)
 }
 
 /* Vendor UM_MAN_SET_WMM_PARAMETERS_REQ (0x040A) */
-int wave600_send_set_wmm_params(struct wave600_radio *radio)
+int wave600_send_set_wmm_params(struct wave600_vap *vap)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_set_wmm_params p;
 	struct wave600_umi_set_wmm_params cfm;
 	int ret;
 
 	memset(&p, 0, sizeof(p));
-	p.vap_id = radio->vap_id;
+	p.vap_id = vap->vap_id;
 
 	/*
 	 * Default WMM / EDCA parameters for Access Categories (vendor core_pdb_def.h / core_config.c):
@@ -1475,23 +1479,24 @@ int wave600_send_set_wmm_params(struct wave600_radio *radio)
 				    WAVE600_UM_MAN_SET_WMM_PARAMETERS_REQ,
 				    WAVE600_UM_MAN_SET_WMM_PARAMETERS_CFM,
 				    &p, sizeof(p), &cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret)
 		return ret;
 
 	if (cfm.status != W600_UMI_OK) {
-		dev_err(wdev->dev, "Radio %u SET_WMM_PARAMS: FW rejected (status=%u)\n",
-			radio->radio_idx, cfm.status);
+		dev_err(wdev->dev, "Radio %u VAP %u SET_WMM_PARAMS: FW rejected (status=%u)\n",
+			radio->radio_idx, vap->vap_id, cfm.status);
 		return -EIO;
 	}
-	dev_info(wdev->dev, "Radio %u WMM / EDCA parameters set (VAP transmit queues activated)\n",
-		 radio->radio_idx);
+	dev_info(wdev->dev, "Radio %u VAP %u WMM / EDCA parameters set (VAP transmit queues activated)\n",
+		 radio->radio_idx, vap->vap_id);
 	return 0;
 }
 
-int wave600_send_beacon(struct wave600_radio *radio,
+int wave600_send_beacon(struct wave600_vap *vap,
 			const struct cfg80211_beacon_data *beacon)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_beacon_set p;
 	struct wave600_umi_beacon_set cfm;
@@ -1627,17 +1632,17 @@ int wave600_send_beacon(struct wave600_radio *radio,
 	p.part3_len = cpu_to_le16((u16)part3_len);
 	p.part4_len = cpu_to_le16((u16)part4_len);
 	p.part5_len = cpu_to_le16((u16)part5_len);
-	p.vap_index = radio->vap_id;
+	p.vap_index = vap->vap_id;
 
-	dev_dbg(wdev->dev, "Radio %u beacon template: total %zu = %u/%u/%u/%u/%u (dma %pad)\n",
-		radio->radio_idx, total, part1_len, part2_len, part3_len, part4_len, part5_len,
+	dev_dbg(wdev->dev, "Radio %u VAP %u beacon template: total %zu = %u/%u/%u/%u/%u (dma %pad)\n",
+		radio->radio_idx, vap->vap_id, total, part1_len, part2_len, part3_len, part4_len, part5_len,
 		&dma);
 
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 				    WAVE600_UM_MAN_SET_BEACON_TEMPLATE_REQ,
 				    WAVE600_MC_MAN_SET_BEACON_TEMPLATE_CFM,
 				    &p, sizeof(p), &cfm, sizeof(cfm), 5000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret || cfm.status != W600_UMI_OK) {
 		if (!ret) {
 			dev_err(wdev->dev, "Radio %u SET_BEACON_TEMPLATE: FW rejected (status=%u)\n",
@@ -1654,15 +1659,15 @@ int wave600_send_beacon(struct wave600_radio *radio,
 	 * ARC firmware periodic beacon engine DMAs this buffer across PCIe
 	 * on every beacon interval (~100ms). Free old buffer if reallocated.
 	 */
-	if (radio->beacon_buf) {
-		dma_unmap_single(wdev->dev, radio->beacon_dma, radio->beacon_len,
+	if (vap->beacon_buf) {
+		dma_unmap_single(wdev->dev, vap->beacon_dma, vap->beacon_len,
 				 DMA_TO_DEVICE);
-		kfree(radio->beacon_buf);
+		kfree(vap->beacon_buf);
 	}
-	radio->beacon_buf = buf;
-	radio->beacon_dma = dma;
-	radio->beacon_len = total;
-	radio->beacon_set_params = p;
+	vap->beacon_buf = buf;
+	vap->beacon_dma = dma;
+	vap->beacon_len = total;
+	vap->beacon_set_params = p;
 
 	return 0;
 }

@@ -50,6 +50,8 @@ struct wave600_cal {
 	u16 eeprom_version;	/* MTLK_MAKE_EEPROM_VERSION(ver1, ver0) */
 	u8 hw_type;		/* CIS Card ID type */
 	u8 hw_rev;		/* CIS Card ID revision */
+	u8 mac_addr[ETH_ALEN];	/* CIS Card ID MAC address */
+	bool mac_valid;
 	u16 xtal;		/* CIS XTAL value in MAC (LE) form, vendor semantics */
 	u16 tpc_data_size;	/* per-entry channel data size of the TSSI sections */
 	struct wave600_cal_tssi_entry entries[WAVE600_CAL_MAX_ANT][WAVE600_CAL_MAX_TSSI_ENTRIES];

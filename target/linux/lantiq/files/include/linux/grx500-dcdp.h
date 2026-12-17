@@ -11,7 +11,7 @@ struct sk_buff;
 #define GRX500_DCDP_EP_WLAN0		8
 #define GRX500_DCDP_EP_WLAN1		9
 #define GRX500_DCDP_MAX_RADIOS		2
-#define GRX500_DCDP_MAX_NETDEVS		4
+#define GRX500_DCDP_MAX_NETDEVS		8
 
 #define GRX500_DCDP_RING_DESC_SIZE	16U
 #define GRX500_DCDP_TXOUT_DESC_SIZE	4U
@@ -56,6 +56,7 @@ int grx500_dcdp_register_radio(u32 ep_id, struct net_device *dev,
 			       u32 umt_dst_phys, u32 rx_ring_entries,
 			       struct grx500_dcdp_port **out_port);
 void grx500_dcdp_unregister_radio(struct grx500_dcdp_port *port);
+int grx500_dcdp_reset_port(struct grx500_dcdp_port *port);
 int grx500_dcdp_bind_netdev(struct grx500_dcdp_port *port,
 			    struct net_device *ndev,
 			    grx500_dcdp_get_subif_fn get_subif);

@@ -5,6 +5,7 @@
 
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/etherdevice.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
 #include <linux/delay.h>
@@ -180,9 +181,16 @@ static int wave600_cal_parse(struct wave600_dev *wdev, const u8 *data, size_t si
 			}
 			cal->hw_type = data[pos + 3];
 			cal->hw_rev = data[pos + 4];
-			dev_info(wdev->dev, "cal: Card ID: hw_type 0x%02x, hw_rev 0x%02x ('%c')\n",
+			/* CIS Card ID mac_address[6] sits at offset +5 inside mtlk_cis_cardid_t
+			 * (after type, revision, country_code, dev_opt_mask, rf_chip_number). */
+			if (is_valid_ether_addr(data + pos + 8)) {
+				ether_addr_copy(cal->mac_addr, data + pos + 8);
+				cal->mac_valid = true;
+			}
+			dev_info(wdev->dev, "cal: Card ID: hw_type 0x%02x, hw_rev 0x%02x ('%c'), MAC %pM\n",
 				 cal->hw_type, cal->hw_rev,
-				 (cal->hw_rev >= 0x20 && cal->hw_rev < 0x7f) ? cal->hw_rev : '.');
+				 (cal->hw_rev >= 0x20 && cal->hw_rev < 0x7f) ? cal->hw_rev : '.',
+				 cal->mac_addr);
 		} else if (tpl == WAVE600_CIS_TPL_GEN6_TX_TSSI) {
 			int ret = wave600_cal_parse_tssi(wdev, data + pos + 3, tsize);
 
@@ -465,8 +473,8 @@ static int wave600_cal_dummy_vap_add(struct wave600_dev *wdev)
 	struct wave600_radio *radio = (wdev->radio_idx < 2) ? &wdev->radios[wdev->radio_idx] : NULL;
 
 	memset(&req, 0, sizeof(req));
-	if (radio && radio->ndev)
-		memcpy(req.bssid, radio->ndev->dev_addr, sizeof(req.bssid));
+	if (radio && radio->vaps[0] && radio->vaps[0]->ndev)
+		memcpy(req.bssid, radio->vaps[0]->ndev->dev_addr, sizeof(req.bssid));
 	else
 		eth_random_addr(req.bssid);
 	req.bssid[5] += wdev->radio_idx; /* unique for every radio (vendor wave_radio.c:4807) */

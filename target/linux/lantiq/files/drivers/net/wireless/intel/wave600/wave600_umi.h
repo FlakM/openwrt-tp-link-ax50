@@ -13,6 +13,7 @@ struct cfg80211_beacon_data;
 struct cfg80211_chan_def;
 struct wave600_dev;
 struct wave600_radio;
+struct wave600_vap;
 
 #define W600_BEACON_INT		100
 #define W600_DTIM		1
@@ -75,7 +76,7 @@ int wave600_send_cca_threshold(struct wave600_radio *radio);
 int wave600_send_bf_mode(struct wave600_radio *radio, u8 bf_mode);
 int wave600_send_he_mu_operation(struct wave600_radio *radio, u8 enable_he_mu);
 int wave600_send_txop_mode(struct wave600_radio *radio, u32 sid, u8 mode);
-int wave600_send_ts_vap_configure(struct wave600_radio *radio,
+int wave600_send_ts_vap_configure(struct wave600_vap *vap,
 				  u8 enable_ba, u8 amsdu_support,
 				  u32 window_size);
 int wave600_send_power_limit_offset_radio(struct wave600_radio *radio,
@@ -83,25 +84,25 @@ int wave600_send_power_limit_offset_radio(struct wave600_radio *radio,
 int wave600_send_set_chan(struct wave600_radio *radio, u8 chan, u8 width,
 			  u8 primary_idx, u8 switch_type,
 			  u16 chan_switch_time);
-int wave600_send_set_bss(struct wave600_radio *radio,
+int wave600_send_set_bss(struct wave600_vap *vap,
 			 struct cfg80211_ap_settings *settings,
 			 bool is_5g);
-int wave600_send_add_vap(struct wave600_radio *radio, bool is_5g);
-int wave600_send_vap_db_add(struct wave600_radio *radio);
-int wave600_send_vap_db_del(struct wave600_radio *radio);
+int wave600_send_add_vap(struct wave600_vap *vap, bool is_5g);
+int wave600_send_vap_db_add(struct wave600_vap *vap);
+int wave600_send_vap_db_del(struct wave600_vap *vap);
 int wave600_send_mib_pre_activate(struct wave600_radio *radio, bool is_5g,
 				  u8 width, u8 primary_idx);
 int wave600_send_mib_spectrum_mode(struct wave600_radio *radio, u8 width);
-int wave600_send_mib_ieee_addr(struct wave600_radio *radio);
-void wave600_diag_mib_readback(struct wave600_radio *radio, u16 object_id,
+int wave600_send_mib_ieee_addr(struct wave600_vap *vap);
+void wave600_diag_mib_readback(struct wave600_vap *vap, u16 object_id,
 			       const void *written, size_t written_len,
 			       const char *what);
 int wave600_send_enable_radio(struct wave600_radio *radio, u32 on);
 int wave600_send_tpc_ant_params(struct wave600_radio *radio, u8 chan, bool is_5g);
 int wave600_send_tpc_config(struct wave600_radio *radio, u8 chan, bool is_5g);
 int wave600_send_pre_activate(struct wave600_radio *radio);
-int wave600_send_set_wmm_params(struct wave600_radio *radio);
-int wave600_send_beacon(struct wave600_radio *radio,
+int wave600_send_set_wmm_params(struct wave600_vap *vap);
+int wave600_send_beacon(struct wave600_vap *vap,
 			const struct cfg80211_beacon_data *beacon);
 int wave600_chandef_to_params(struct wave600_radio *radio,
 			      const struct cfg80211_chan_def *chandef,

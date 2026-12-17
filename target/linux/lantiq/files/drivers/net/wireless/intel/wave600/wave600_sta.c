@@ -12,32 +12,38 @@
 #include "wave600_umi.h"
 #include "wave600_sta.h"
 
-int wave600_radio_find_sid(struct wave600_radio *radio, const u8 *mac)
+int wave600_vap_find_sid(struct wave600_vap *vap, const u8 *mac)
 {
 	int i;
 
+	if (!vap)
+		return -ENOENT;
+
 	for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
-		if (radio->stations[i].valid && ether_addr_equal(radio->stations[i].mac, mac))
-			return (int)radio->stations[i].sid;
+		if (vap->stations[i].valid && ether_addr_equal(vap->stations[i].mac, mac))
+			return (int)vap->stations[i].sid;
 	}
 	return -ENOENT;
 }
 
-struct wave600_station *wave600_find_sta(struct wave600_radio *radio, const u8 *mac)
+struct wave600_station *wave600_find_sta(struct wave600_vap *vap, const u8 *mac)
 {
 	int i;
 
+	if (!vap)
+		return NULL;
+
 	for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
-		if (radio->stations[i].valid && ether_addr_equal(radio->stations[i].mac, mac))
-			return &radio->stations[i];
+		if (vap->stations[i].valid && ether_addr_equal(vap->stations[i].mac, mac))
+			return &vap->stations[i];
 	}
 	return NULL;
 }
 
-static struct wave600_station *wave600_add_sta_entry(struct wave600_radio *radio,
+static struct wave600_station *wave600_add_sta_entry(struct wave600_vap *vap,
 						     const u8 *mac, u16 sid)
 {
-	struct wave600_station *sta = wave600_find_sta(radio, mac);
+	struct wave600_station *sta = wave600_find_sta(vap, mac);
 	int i;
 
 	if (sta) {
@@ -50,39 +56,40 @@ static struct wave600_station *wave600_add_sta_entry(struct wave600_radio *radio
 	}
 
 	for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
-		if (!radio->stations[i].valid) {
-			sta = &radio->stations[i];
+		if (!vap->stations[i].valid) {
+			sta = &vap->stations[i];
 			memset(sta, 0, sizeof(*sta));
 			sta->valid = true;
 			ether_addr_copy(sta->mac, mac);
 			sta->sid = sid;
 			sta->connect_time = ktime_get_seconds();
 			sta->last_rx = jiffies;
-			if (radio->sta_signal < 0) {
-				sta->signal = radio->sta_signal;
-				sta->signal_avg = radio->sta_signal;
+			if (vap->sta_signal < 0) {
+				sta->signal = vap->sta_signal;
+				sta->signal_avg = vap->sta_signal;
 			}
 			sta->is_authorized = false;
-			radio->num_stations++;
+			vap->num_stations++;
 			return sta;
 		}
 	}
 	return NULL;
 }
 
-static void wave600_del_sta_entry(struct wave600_radio *radio, const u8 *mac)
+static void wave600_del_sta_entry(struct wave600_vap *vap, const u8 *mac)
 {
-	struct wave600_station *sta = wave600_find_sta(radio, mac);
+	struct wave600_station *sta = wave600_find_sta(vap, mac);
 
 	if (sta) {
 		memset(sta, 0, sizeof(*sta));
-		if (radio->num_stations > 0)
-			radio->num_stations--;
+		if (vap->num_stations > 0)
+			vap->num_stations--;
 	}
 }
 
-static void wave600_teardown_station(struct wave600_radio *radio, struct wave600_station *sta)
+static void wave600_teardown_station(struct wave600_vap *vap, struct wave600_station *sta)
 {
+	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_stop_traffic sreq, scfm;
 	struct wave600_umi_sta_remove req, cfm;
@@ -97,10 +104,10 @@ static void wave600_teardown_station(struct wave600_radio *radio, struct wave600
 	sid = sta->sid;
 	ether_addr_copy(del_mac, sta->mac);
 	/* Remove from driver table first so TX/DCDP stops using this SID immediately. */
-	wave600_del_sta_entry(radio, del_mac);
+	wave600_del_sta_entry(vap, del_mac);
 
-	dev_dbg(wdev->dev, "Radio %u teardown station %pM (sid %u)\n",
-		radio->radio_idx, del_mac, sid);
+	dev_dbg(wdev->dev, "Radio %u VAP %u teardown station %pM (sid %u)\n",
+		radio->radio_idx, vap->vap_id, del_mac, sid);
 
 	/* 1. Stop traffic queues before removing station (vendor core_ap_stop_traffic) */
 	memset(&sreq, 0, sizeof(sreq));
@@ -110,7 +117,7 @@ static void wave600_teardown_station(struct wave600_radio *radio, struct wave600
 				    WAVE600_UM_MAN_STOP_TRAFFIC_REQ,
 				    WAVE600_MC_MAN_STOP_TRAFFIC_CFM,
 				    &sreq, sizeof(sreq), &scfm, sizeof(scfm), 2000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret)
 		dev_warn(wdev->dev, "Radio %u STOP_TRAFFIC IPC failed: %d\n", radio->radio_idx, ret);
 	else if (scfm.status)
@@ -128,7 +135,7 @@ static void wave600_teardown_station(struct wave600_radio *radio, struct wave600
 				    WAVE600_UM_MAN_STA_REMOVE_REQ,
 				    WAVE600_MC_MAN_STA_REMOVE_CFM,
 				    &req, sizeof(req), &cfm, sizeof(cfm), 2000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret)
 		dev_warn(wdev->dev, "Radio %u STA_REMOVE IPC failed: %d\n", radio->radio_idx, ret);
 	else if (cfm.status)
@@ -146,7 +153,7 @@ static void wave600_teardown_station(struct wave600_radio *radio, struct wave600
 				    WAVE600_UM_MAN_REMOVE_SID_REQ,
 				    WAVE600_MC_MAN_REMOVE_SID_CFM,
 				    &rreq, sizeof(rreq), &rcfm, sizeof(rcfm), 2000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret)
 		dev_warn(wdev->dev, "Radio %u REMOVE_SID IPC failed: %d\n", radio->radio_idx, ret);
 	else if (rcfm.status)
@@ -159,7 +166,8 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 				 const u8 *mac,
 				 struct station_parameters *params)
 {
-	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
+	struct wave600_vap *vap = wave600_ndev_to_vap(ndev);
+	struct wave600_radio *radio = vap ? vap->radio : wave600_wiphy_to_radio(wiphy);
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_umi_request_sid sid_req;
 	struct wave600_umi_request_sid sid_cfm;
@@ -171,27 +179,30 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 	u16 sid;
 	int ret;
 
+	if (!vap)
+		return -ENODEV;
+
 	if (params && params->link_sta_params.supported_rates && params->link_sta_params.supported_rates_len) {
 		rates = params->link_sta_params.supported_rates;
 		rates_len = min_t(u8, params->link_sta_params.supported_rates_len, (u8)sizeof(req.rates));
 	}
 
-	if (!radio->ap_started)
+	if (!vap->ap_started)
 		return -ENETDOWN;
 
-	dev_dbg(wdev->dev, "Radio %u cfg80211: add station %pM (aid %u)\n",
-		radio->radio_idx, mac, params ? params->aid : 0);
+	dev_dbg(wdev->dev, "Radio %u VAP %u cfg80211: add station %pM (aid %u)\n",
+		radio->radio_idx, vap->vap_id, mac, params ? params->aid : 0);
 
 	/*
 	 * If this MAC already has a stale entry (e.g. reconnection without prior deauth),
 	 * perform complete 3-step teardown first so ARC state machine resets cleanly.
 	 */
 	{
-		struct wave600_station *old_sta = wave600_find_sta(radio, mac);
+		struct wave600_station *old_sta = wave600_find_sta(vap, mac);
 		if (old_sta) {
-			dev_dbg(wdev->dev, "Radio %u add_station: tearing down stale station %pM (sid %u)\n",
-				radio->radio_idx, mac, old_sta->sid);
-			wave600_teardown_station(radio, old_sta);
+			dev_dbg(wdev->dev, "Radio %u VAP %u add_station: tearing down stale station %pM (sid %u)\n",
+				radio->radio_idx, vap->vap_id, mac, old_sta->sid);
+			wave600_teardown_station(vap, old_sta);
 		}
 	}
 
@@ -208,7 +219,7 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 				    WAVE600_MC_MAN_REQUEST_SID_CFM,
 				    &sid_req, sizeof(sid_req),
 				    &sid_cfm, sizeof(sid_cfm), 2000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret) {
 		dev_warn(wdev->dev, "Radio %u REQUEST_SID IPC failed: %d\n", radio->radio_idx, ret);
 		return ret;
@@ -228,7 +239,7 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 	 */
 	memset(&req, 0, sizeof(req));
 	req.sid = sid_cfm.sid;
-	req.vap_id = radio->vap_id;
+	req.vap_id = vap->vap_id;
 	req.aid = cpu_to_le16(params && params->aid ? params->aid : (sid + 1));
 	ether_addr_copy(req.addr, mac);
 	req.rates_len = rates_len;
@@ -239,7 +250,7 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 	 * In open AP mode: STA_ADD_FLAGS_IS_8021X_FILTER_OPEN (0x04) | STA_ADD_FLAGS_WME (0x02) = 0x06.
 	 * In WPA/WPA2/WPA3 mode: STA_ADD_FLAGS_WME (0x02) only. Port is closed until PTK handshake completes.
 	 */
-	req.flags = radio->is_secure ? W600_STA_FLAG_WME : (W600_STA_FLAG_WME | W600_STA_FLAG_8021X_OPEN);
+	req.flags = vap->is_secure ? W600_STA_FLAG_WME : (W600_STA_FLAG_WME | W600_STA_FLAG_8021X_OPEN);
 
 	/* If client has MFP / PMF (802.11w / WPA3), set STA_ADD_FLAGS_MFP (0x08) */
 	if (params && (params->sta_flags_set & BIT(NL80211_STA_FLAG_MFP)))
@@ -338,12 +349,13 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 				    WAVE600_UM_MAN_STA_ADD_REQ,
 				    WAVE600_MC_MAN_STA_ADD_CFM,
 				    &req, sizeof(req), &cfm, sizeof(cfm), 2000,
-				    radio->vap_id);
+				    vap->vap_id);
 	if (ret) {
 		struct wave600_umi_remove_sid rem_req;
 		struct wave600_umi_remove_sid rem_cfm;
 
-		dev_warn(wdev->dev, "Radio %u STA_ADD IPC failed: %d\n", radio->radio_idx, ret);
+		dev_warn(wdev->dev, "Radio %u VAP %u STA_ADD IPC failed: %d\n",
+			 radio->radio_idx, vap->vap_id, ret);
 		/* Cleanup allocated SID on error */
 		memset(&rem_req, 0, sizeof(rem_req));
 		rem_req.sid = sid_cfm.sid;
@@ -352,18 +364,18 @@ int wave600_cfg80211_add_station(struct wiphy *wiphy,
 				      WAVE600_MC_MAN_REMOVE_SID_CFM,
 				      &rem_req, sizeof(rem_req),
 				      &rem_cfm, sizeof(rem_cfm), 2000,
-				      radio->vap_id);
+				      vap->vap_id);
 		return ret;
 	}
 
-	sta = wave600_add_sta_entry(radio, mac, sid);
+	sta = wave600_add_sta_entry(vap, mac, sid);
 	if (sta) {
 		sta->is_he = !!(req.flags_ext & W600_STA_FLAG_EXT_HE);
 		sta->is_vht = !!(req.flags & W600_STA_FLAG_VHT);
 		sta->is_ht = !!(req.flags & W600_STA_FLAG_HT);
-		if (radio->sta_signal) {
-			sta->signal = radio->sta_signal;
-			sta->signal_avg = radio->sta_signal;
+		if (vap->sta_signal) {
+			sta->signal = vap->sta_signal;
+			sta->signal_avg = vap->sta_signal;
 		}
 	}
 	dev_dbg(wdev->dev, "Radio %u STA_ADD %pM confirmed: status=%u sid=%u (flags=0x%02x flags_ext=0x%02x HE=%d VHT=%d HT=%d)\n",
@@ -378,20 +390,28 @@ int wave600_cfg80211_change_station(struct wiphy *wiphy,
 				    const u8 *mac,
 				    struct station_parameters *params)
 {
-	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
+	struct wave600_vap *vap = wave600_ndev_to_vap(ndev);
+	struct wave600_radio *radio = vap ? vap->radio : wave600_wiphy_to_radio(wiphy);
 	struct wave600_dev *wdev = radio->wdev;
-	struct wave600_station *sta = wave600_find_sta(radio, mac);
-	int sid = sta ? (int)sta->sid : -ENOENT;
+	struct wave600_station *sta;
+	int sid;
 
-	dev_dbg(wdev->dev, "Radio %u cfg80211: change station %pM (aid %u, flags_set=0x%x sid=%d)\n",
-		radio->radio_idx, mac, params ? params->aid : 0, params ? params->sta_flags_set : 0, sid);
+	if (!vap)
+		return -ENODEV;
+
+	sta = wave600_find_sta(vap, mac);
+	sid = sta ? (int)sta->sid : -ENOENT;
+
+	dev_dbg(wdev->dev, "Radio %u VAP %u cfg80211: change station %pM (aid %u, flags_set=0x%x sid=%d)\n",
+		radio->radio_idx, vap->vap_id, mac, params ? params->aid : 0,
+		params ? params->sta_flags_set : 0, sid);
 
 	/*
 	 * When station completes 4-way handshake, hostapd authorizes the station:
 	 * Open the 802.1X filter via UM_MAN_SET_802_1X_FILTER_REQ (0x0446).
 	 * Vendor core.c:9674-9690 _mtlk_send_filter_req.
 	 */
-	if (sid >= 0 && params && (params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED)) && radio->is_secure) {
+	if (sid >= 0 && params && (params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED)) && vap->is_secure) {
 		struct wave600_umi_802_1x_filter req;
 		struct wave600_umi_802_1x_filter cfm;
 		int ret;
@@ -405,7 +425,7 @@ int wave600_cfg80211_change_station(struct wiphy *wiphy,
 					    WAVE600_MC_MAN_SET_802_1X_FILTER_CFM,
 					    &req, sizeof(req),
 					    &cfm, sizeof(cfm), 2000,
-					    radio->vap_id);
+					    vap->vap_id);
 		if (ret)
 			dev_warn(wdev->dev, "Radio %u SET_802_1X_FILTER IPC failed: %d\n",
 				 radio->radio_idx, ret);
@@ -424,16 +444,19 @@ int wave600_cfg80211_change_station(struct wiphy *wiphy,
 }
 
 /**
- * wave600_radio_flush_stations - Tear down all active stations on a radio.
- * @radio: Radio instance whose stations should be removed from firmware and host table.
+ * wave600_vap_flush_stations - Tear down all active stations on a VAP.
+ * @vap: VAP instance whose stations should be removed from firmware and host table.
  */
-void wave600_radio_flush_stations(struct wave600_radio *radio)
+void wave600_vap_flush_stations(struct wave600_vap *vap)
 {
 	int i;
 
+	if (!vap)
+		return;
+
 	for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
-		if (radio->stations[i].valid)
-			wave600_teardown_station(radio, &radio->stations[i]);
+		if (vap->stations[i].valid)
+			wave600_teardown_station(vap, &vap->stations[i]);
 	}
 }
 
@@ -441,28 +464,32 @@ int wave600_cfg80211_del_station(struct wiphy *wiphy,
 				 struct net_device *ndev,
 				 struct station_del_parameters *params)
 {
-	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
+	struct wave600_vap *vap = wave600_ndev_to_vap(ndev);
+	struct wave600_radio *radio = vap ? vap->radio : wave600_wiphy_to_radio(wiphy);
 	struct wave600_dev *wdev = radio->wdev;
 	struct wave600_station *sta = NULL;
 
-	if (!radio->ap_started || atomic_read(&wdev->in_recovery) ||
+	if (!vap)
+		return -ENODEV;
+
+	if (!vap->ap_started || atomic_read(&wdev->in_recovery) ||
 	    wdev->state != W600_STATE_RUNNING) {
 		if (params && params->mac)
-			wave600_del_sta_entry(radio, params->mac);
+			wave600_del_sta_entry(vap, params->mac);
 		return 0;
 	}
 
 	if (params && params->mac) {
-		sta = wave600_find_sta(radio, params->mac);
+		sta = wave600_find_sta(vap, params->mac);
 		if (!sta)
 			return 0; /* Station already removed - nothing to do */
 
-		wave600_teardown_station(radio, sta);
+		wave600_teardown_station(vap, sta);
 		return 0;
 	}
 
-	/* Flush all stations on this radio */
-	wave600_radio_flush_stations(radio);
+	/* Flush all stations on this VAP */
+	wave600_vap_flush_stations(vap);
 
 	return 0;
 }
@@ -472,13 +499,13 @@ int wave600_cfg80211_get_station(struct wiphy *wiphy,
 				 const u8 *mac,
 				 struct station_info *sinfo)
 {
-	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
+	struct wave600_vap *vap = wave600_ndev_to_vap(ndev);
 	struct wave600_station *sta;
 
-	if (!radio)
+	if (!vap)
 		return -ENOENT;
 
-	sta = wave600_find_sta(radio, mac);
+	sta = wave600_find_sta(vap, mac);
 	if (!sta)
 		return -ENOENT;
 
@@ -536,16 +563,16 @@ int wave600_cfg80211_dump_station(struct wiphy *wiphy,
 				  u8 *mac,
 				  struct station_info *sinfo)
 {
-	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
+	struct wave600_vap *vap = wave600_ndev_to_vap(ndev);
 	int i, count = 0;
 
-	if (!radio)
+	if (!vap)
 		return -ENOENT;
 
 	for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
-		if (radio->stations[i].valid) {
+		if (vap->stations[i].valid) {
 			if (count == idx) {
-				ether_addr_copy(mac, radio->stations[i].mac);
+				ether_addr_copy(mac, vap->stations[i].mac);
 				return wave600_cfg80211_get_station(wiphy, ndev, mac, sinfo);
 			}
 			count++;

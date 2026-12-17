@@ -129,11 +129,15 @@ void wave600_recovery_sysfs_remove(struct wave600_dev *wdev)
 		device_remove_file(wdev->dev, &dev_attr_recovery_trigger);
 }
 
+struct wave600_recovery_sta_snapshot {
+	u8 macs[2][WAVE600_MAX_VAPS_PER_RADIO][WAVE600_MAX_STATIONS][ETH_ALEN];
+	int cnt[2][WAVE600_MAX_VAPS_PER_RADIO];
+};
+
 static void wave600_recovery_work_fn(struct work_struct *work)
 {
 	struct wave600_dev *wdev = container_of(work, struct wave600_dev, recovery_work);
-	u8 prev_sta_macs[2][WAVE600_MAX_STATIONS][ETH_ALEN];
-	int prev_sta_cnt[2] = { 0, 0 };
+	struct wave600_recovery_sta_snapshot *prev_sta;
 	unsigned long flags;
 	int ret, i;
 
@@ -141,6 +145,8 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 		dev_warn(wdev->dev, "recovery worker already active, skipping duplicate run\n");
 		return;
 	}
+
+	prev_sta = kzalloc(sizeof(*prev_sta), GFP_KERNEL);
 
 	wdev->state = W600_STATE_RECOVERY;
 	dev_warn(wdev->dev, "=== WAV654 HARDWARE FAULT RECOVERY STARTING ===\n");
@@ -156,23 +162,33 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 
 	for (i = 0; i < 2; i++) {
 		struct wave600_radio *r = &wdev->radios[i];
-		int s;
+		int v, s;
 
 		wave600_cfg80211_abort_scan(r);
 		r->radio_enabled = false;
-		r->vap_added = false;
-		for (s = 0; s < WAVE600_MAX_STATIONS; s++) {
-			if (r->stations[s].valid) {
-				memcpy(prev_sta_macs[i][prev_sta_cnt[i]],
-				       r->stations[s].mac, ETH_ALEN);
-				prev_sta_cnt[i]++;
+		r->preactivated = false;
+		for (v = 0; v < WAVE600_MAX_VAPS_PER_RADIO; v++) {
+			struct wave600_vap *vap = r->vaps[v];
+
+			if (!vap)
+				continue;
+
+			vap->vap_added = false;
+			for (s = 0; s < WAVE600_MAX_STATIONS; s++) {
+				if (vap->stations[s].valid && prev_sta) {
+					int c = prev_sta->cnt[i][v];
+
+					memcpy(prev_sta->macs[i][v][c],
+					       vap->stations[s].mac, ETH_ALEN);
+					prev_sta->cnt[i][v]++;
+				}
 			}
-		}
-		memset(r->stations, 0, sizeof(r->stations));
-		r->num_stations = 0;
-		if (r->ndev) {
-			netif_carrier_off(r->ndev);
-			netif_tx_stop_all_queues(r->ndev);
+			memset(vap->stations, 0, sizeof(vap->stations));
+			vap->num_stations = 0;
+			if (vap->ndev) {
+				netif_carrier_off(vap->ndev);
+				netif_tx_stop_all_queues(vap->ndev);
+			}
 		}
 	}
 
@@ -291,8 +307,8 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 	for (i = 0; i < 2; i++) {
 		struct wave600_radio *r = &wdev->radios[i];
 
-		if (r->ap_started) {
-			ret = wave600_cfg80211_restore_ap(r);
+		if (wave600_radio_any_ap_started(r)) {
+			ret = wave600_cfg80211_restore_radio(r);
 			if (ret)
 				dev_err(wdev->dev, "recovery: restore AP failed on radio %d: %d\n",
 					r->radio_idx, ret);
@@ -316,44 +332,52 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 	 */
 	for (i = 0; i < 2; i++) {
 		struct wave600_radio *r = &wdev->radios[i];
-		int s, freq;
+		int v, s, freq;
 		u8 deauth[26];
-
-		if (!r->ap_started || !r->ndev || !r->wdev_net)
-			continue;
 
 		freq = r->ap_freq ? r->ap_freq : ((r->radio_idx == 1) ? 5180 : 2437);
 
-		for (s = 0; s < prev_sta_cnt[i]; s++) {
+		for (v = 0; v < WAVE600_MAX_VAPS_PER_RADIO; v++) {
+			struct wave600_vap *vap = r->vaps[v];
+
+			if (!vap || !vap->ap_started || !vap->ndev || !vap->wdev_net)
+				continue;
+
+			if (prev_sta) {
+				for (s = 0; s < prev_sta->cnt[i][v]; s++) {
+					memset(deauth, 0, sizeof(deauth));
+					deauth[0] = 0xc0; /* IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_DEAUTH */
+					deauth[1] = 0x00;
+					memcpy(deauth + 4, vap->ndev->dev_addr, ETH_ALEN);  /* DA = AP BSSID */
+					memcpy(deauth + 10, prev_sta->macs[i][v][s], ETH_ALEN); /* SA = STA MAC */
+					memcpy(deauth + 16, vap->ndev->dev_addr, ETH_ALEN); /* BSSID */
+					deauth[24] = 2; /* WLAN_REASON_PREV_AUTH_NOT_VALID */
+					deauth[25] = 0;
+					cfg80211_rx_mgmt(vap->wdev_net, freq, -50, deauth, sizeof(deauth), 0);
+				}
+			}
+
+			/* Broadcast Deauth over the air so clients reconnect immediately */
 			memset(deauth, 0, sizeof(deauth));
-			deauth[0] = 0xc0; /* IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_DEAUTH */
+			deauth[0] = 0xc0;
 			deauth[1] = 0x00;
-			memcpy(deauth + 4, r->ndev->dev_addr, ETH_ALEN);  /* DA = AP BSSID */
-			memcpy(deauth + 10, prev_sta_macs[i][s], ETH_ALEN); /* SA = STA MAC */
-			memcpy(deauth + 16, r->ndev->dev_addr, ETH_ALEN); /* BSSID */
+			eth_broadcast_addr(deauth + 4);                     /* DA = broadcast */
+			memcpy(deauth + 10, vap->ndev->dev_addr, ETH_ALEN); /* SA = AP BSSID */
+			memcpy(deauth + 16, vap->ndev->dev_addr, ETH_ALEN); /* BSSID */
 			deauth[24] = 2; /* WLAN_REASON_PREV_AUTH_NOT_VALID */
 			deauth[25] = 0;
-			cfg80211_rx_mgmt(r->wdev_net, freq, -50, deauth, sizeof(deauth), 0);
+			wave600_dma_mgmt_tx(vap, deauth, sizeof(deauth));
 		}
-
-		/* Broadcast Deauth over the air so clients reconnect immediately */
-		memset(deauth, 0, sizeof(deauth));
-		deauth[0] = 0xc0;
-		deauth[1] = 0x00;
-		eth_broadcast_addr(deauth + 4);                   /* DA = broadcast */
-		memcpy(deauth + 10, r->ndev->dev_addr, ETH_ALEN); /* SA = AP BSSID */
-		memcpy(deauth + 16, r->ndev->dev_addr, ETH_ALEN); /* BSSID */
-		deauth[24] = 2; /* WLAN_REASON_PREV_AUTH_NOT_VALID */
-		deauth[25] = 0;
-		wave600_dma_mgmt_tx(r, deauth, sizeof(deauth));
 	}
 
+	kfree(prev_sta);
 	schedule_delayed_work(&wdev->telemetry_work, msecs_to_jiffies(1000));
 
 	dev_info(wdev->dev, "=== WAV654 HARDWARE FAULT RECOVERY COMPLETED SUCCESSFULLY ===\n");
 	return;
 
 err_out:
+	kfree(prev_sta);
 	dev_err(wdev->dev, "=== WAV654 HARDWARE RECOVERY FAILED (%d) ===\n", ret);
 	wdev->state = W600_STATE_FAULT;
 	atomic_set(&wdev->in_recovery, 0);

@@ -605,12 +605,23 @@ void wave600_stats_cleanup(struct wave600_dev *wdev)
 void wave600_stats_update_telemetry(struct wave600_dev *wdev)
 {
 	struct wave600_stats *stats = &wdev->stats;
-	int r, i;
+	bool has_stations = false;
+	int r, v, i;
 
 	if (wdev->state != W600_STATE_RUNNING || atomic_read(&wdev->in_recovery))
 		return;
 
-	if (!wdev->radios[0].num_stations && !wdev->radios[1].num_stations)
+	for (r = 0; r < 2 && !has_stations; r++) {
+		for (v = 0; v < WAVE600_MAX_VAPS_PER_RADIO; v++) {
+			struct wave600_vap *vap = wdev->radios[r].vaps[v];
+
+			if (vap && vap->num_stations > 0) {
+				has_stations = true;
+				break;
+			}
+		}
+	}
+	if (!has_stations)
 		return;
 
 	if (atomic_cmpxchg(&stats->telemetry_busy, 0, 1) != 0)
@@ -650,18 +661,25 @@ void wave600_stats_update_telemetry(struct wave600_dev *wdev)
 			dev_dbg(wdev->dev, "telemetry: GET_STATISTICS_DATA_REQ failed: %d\n", ret);
 	}
 
-	/* 3. Update stations across active radios */
+	/* 3. Update stations across active VAPs on active radios */
 	for (r = 0; r < 2; r++) {
 		struct wave600_radio *radio = &wdev->radios[r];
+		int v;
 
-		if (!radio->ap_started && !(radio->wdev_net &&
-		    radio->wdev_net->iftype == NL80211_IFTYPE_STATION &&
-		    netif_carrier_ok(radio->ndev)))
-			continue;
+		for (v = 0; v < WAVE600_MAX_VAPS_PER_RADIO; v++) {
+			struct wave600_vap *vap = radio->vaps[v];
 
-		for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
-			struct wave600_station *sta = &radio->stations[i];
-			u32 sid;
+			if (!vap)
+				continue;
+
+			if (!vap->ap_started && !(vap->wdev_net &&
+			    vap->wdev_net->iftype == NL80211_IFTYPE_STATION &&
+			    vap->ndev && netif_carrier_ok(vap->ndev)))
+				continue;
+
+			for (i = 0; i < WAVE600_MAX_STATIONS; i++) {
+				struct wave600_station *sta = &vap->stations[i];
+				u32 sid;
 
 			if (!sta->valid)
 				continue;
@@ -772,6 +790,7 @@ void wave600_stats_update_telemetry(struct wave600_dev *wdev)
 				 * beacon received while transmitting HE80 data). Leave
 				 * RX rate_info at its legacy defaults.
 				 */
+			}
 			}
 		}
 	}
@@ -1264,13 +1283,11 @@ static int wave600_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
 
 	if (type != hwmon_temp || attr != hwmon_temp_input)
 		return -EOPNOTSUPP;
-	if (!radio->radio_enabled || !radio->ndev ||
-	    (!radio->ap_started && !netif_carrier_ok(radio->ndev)) ||
+	if (!radio->radio_enabled || !wave600_radio_any_ap_started(radio) ||
 	    radio->cac_in_progress)
 		return -ENODATA;
 	ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx, 0x042c, 0x142c,
-				    &req, sizeof(req), &cfm, sizeof(cfm), 2000,
-				    radio->vap_id);
+				    &req, sizeof(req), &cfm, sizeof(cfm), 2000, 0);
 	if (ret)
 		return ret;
 	temperature = (s32)le32_to_cpu(cfm.temperature[channel % 3]);

@@ -17,7 +17,8 @@ define Device/tplink_archer-ax50-v1
   KERNEL := kernel-bin | append-dtb | lzma | uImage lzma
   KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | uImage lzma
   DEVICE_PACKAGES := kmod-wave600-wifi wpad-basic-openssl iw wireless-regdb \
-	kmod-usb3 kmod-usb-dwc3 kmod-usb-net-cdc-ether usb-modeswitch
+	kmod-usb3 kmod-usb-dwc3 kmod-usb-net-cdc-ether usb-modeswitch \
+	kmod-grx500-hwmon
   SUPPORTED_DEVICES += tplink,archer-ax50-v1
 endef
 TARGET_DEVICES += tplink_archer-ax50-v1

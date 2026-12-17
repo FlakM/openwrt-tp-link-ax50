@@ -281,13 +281,17 @@ static int wave600_ipc_process_fifo_ind(struct wave600_dev *wdev)
 					 radio, vap, idx);
 				if (r) {
 					if (r->cac_in_progress) {
+						struct wave600_vap *cvap = r->cac_vap;
+
 						dev_warn(wdev->dev, "Radio %u Radar detected during CAC! Aborting CAC.\n",
 							 radio);
 						cancel_delayed_work(&r->cac_work);
 						r->cac_in_progress = false;
-						cfg80211_cac_event(r->ndev, &r->cac_chandef,
-								   NL80211_RADAR_CAC_ABORTED, GFP_ATOMIC, 0);
-					} else if (r->ap_started) {
+						r->cac_vap = NULL;
+						if (cvap && cvap->ndev)
+							cfg80211_cac_event(cvap->ndev, &r->cac_chandef,
+									   NL80211_RADAR_CAC_ABORTED, GFP_ATOMIC, 0);
+					} else if (wave600_radio_any_ap_started(r)) {
 						dev_warn(wdev->dev, "Radio %u Radar detected while AP operating! Notifying hostapd for CSA.\n",
 							 radio);
 						cfg80211_radar_event(r->wiphy, &r->chandef, GFP_ATOMIC);
@@ -348,7 +352,9 @@ static int wave600_ipc_process_fifo_ind(struct wave600_dev *wdev)
 
 					for (i = 0; i < min_t(u8, err->num_entries, 8); i++) {
 						u8 r_idx = (radio < 2) ? radio : 0;
-						struct net_device *ndev = wdev->radios[r_idx].ndev;
+						struct wave600_vap *ev_vap = wave600_radio_vap_by_id(&wdev->radios[r_idx],
+												     err->entries[i].vap_id);
+						struct net_device *ndev = ev_vap ? ev_vap->ndev : NULL;
 
 						dev_dbg(wdev->dev,
 							"Class 3 Error: vap=%u addr=%pM\n",
