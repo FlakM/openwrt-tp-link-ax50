@@ -1459,10 +1459,13 @@ void wave600_dma_reset_rings(struct wave600_dev *wdev)
 		dma->tx_free_bds[i] = WAVE600_DMA_RING_SIZE - 1 - i;
 	dma->tx_free_top = WAVE600_DMA_RING_SIZE;
 	dma->dc_rx_read = 0;
-	if (wdev->dcdp_port && wdev->dcdp_port->rx_out.virt)
-		memset(wdev->dcdp_port->rx_out.virt, 0,
-		       (size_t)wdev->dcdp_port->rx_out.entries *
-		       wdev->dcdp_port->rx_out.entry_size);
+	if (wdev->dcdp_port && wdev->dcdp_port->active) {
+		int dc_ret = grx500_dcdp_reset_port(wdev->dcdp_port);
+
+		if (dc_ret)
+			dev_warn(wdev->dev, "DCDP port reset during recovery failed: %d\n",
+				 dc_ret);
+	}
 	dev_info(wdev->dev, "DMA host descriptor rings reset for recovery\n");
 }
 

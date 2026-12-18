@@ -318,9 +318,32 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 	dev_info(wdev->dev, "recovery: step 5 (AP restoration) complete\n");
 
 	/* ------------------------------------------------------------------ */
-	/* 6. Finalize: enable NAPI, resume network, flush stale STAs          */
+	/* 6. Finalize: rebind DCDP VAPs, enable NAPI, flush stale STAs        */
 	/* ------------------------------------------------------------------ */
+	for (i = 0; i < 2; i++) {
+		int v;
+
+		for (v = 0; v < WAVE600_MAX_VAPS_PER_RADIO; v++) {
+			struct wave600_vap *vap = wdev->radios[i].vaps[v];
+
+			if (vap && vap->ndev)
+				wave600_dma_bind_vap(vap);
+		}
+	}
 	wave600_dma_enable_napi(wdev);
+
+	for (i = 0; i < 2; i++) {
+		int v;
+
+		for (v = 0; v < WAVE600_MAX_VAPS_PER_RADIO; v++) {
+			struct wave600_vap *vap = wdev->radios[i].vaps[v];
+
+			if (vap && vap->ap_started && vap->ndev) {
+				netif_carrier_on(vap->ndev);
+				netif_tx_wake_all_queues(vap->ndev);
+			}
+		}
+	}
 
 	wdev->state = W600_STATE_RUNNING;
 	atomic_set(&wdev->in_recovery, 0);
