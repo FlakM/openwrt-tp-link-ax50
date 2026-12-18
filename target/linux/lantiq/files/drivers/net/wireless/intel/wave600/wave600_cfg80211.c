@@ -289,9 +289,11 @@ static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 	if (ret)
 		return ret;
 
-	ret = wave600_send_mib_ieee_addr(vap);
-	if (ret)
-		return ret;
+	if (vap->vap_id == 0) {
+		ret = wave600_send_mib_ieee_addr(vap);
+		if (ret)
+			return ret;
+	}
 
 	if (!radio->preactivated) {
 		ret = wave600_send_mib_pre_activate(radio, is_5g, radio->ap_width,
@@ -360,10 +362,6 @@ static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 
 	wave600_send_ts_vap_configure(vap, 1, 1, 64);
 
-	if (vap->ndev) {
-		netif_carrier_on(vap->ndev);
-		netif_tx_wake_all_queues(vap->ndev);
-	}
 	return 0;
 }
 
@@ -1507,15 +1505,24 @@ static int wave600_cfg80211_set_txpower(struct wiphy *wiphy,
 					int mbm)
 {
 	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
+	struct wave600_dev *wdev_dev = radio->wdev;
 	int max_dbm = (radio->radio_idx == 0) ? 20 : 23;
+	int old_dbm;
 
+	mutex_lock(&radio->vap_lock);
+
+	old_dbm = radio->tx_power_dbm;
 	if (type == NL80211_TX_POWER_AUTOMATIC) {
 		radio->tx_power_dbm = max_dbm;
 	} else if (type == NL80211_TX_POWER_LIMITED || type == NL80211_TX_POWER_FIXED) {
 		radio->tx_power_dbm = clamp(mbm / 100, 1, max_dbm);
 	}
 
-	if (wave600_radio_any_ap_started(radio)) {
+	if (radio->tx_power_dbm != old_dbm &&
+	    wdev_dev->state == W600_STATE_RUNNING &&
+	    !atomic_read(&wdev_dev->in_recovery) &&
+	    !radio->cac_in_progress &&
+	    wave600_radio_any_ap_started(radio)) {
 		/*
 		 * Vendor core.c:6324: Setting TX power limit is disabled while
 		 * connected STAs exist (sending UM_MAN_SET_POWER_LIMIT_REQ on
@@ -1523,24 +1530,25 @@ static int wave600_cfg80211_set_txpower(struct wiphy *wiphy,
 		 * assertion on LM1).
 		 */
 		if (wave600_radio_total_stations(radio) > 0) {
-			dev_dbg(radio->wdev->dev,
+			dev_dbg(wdev_dev->dev,
 				"Radio %u set_txpower: deferring SET_POWER_LIMIT while %u STAs connected\n",
 				radio->radio_idx, wave600_radio_total_stations(radio));
-			return 0;
-		}
-		/*
-		 * Live path: SET_POWER_LIMIT (0x045F) with offset in dBm —
-		 * the vendor way to change TX power on an active radio.
-		 * SET_TPC_CONFIG on a beaconing radio crashes the LM core,
-		 * so the full TPC reload with the new clamp is deferred to
-		 * the next start_ap.
-		 */
-		u8 off = (radio->tx_power_dbm > 0) ?
-			 (u8)(max_dbm - radio->tx_power_dbm) : 0;
+		} else {
+			/*
+			 * Live path: SET_POWER_LIMIT (0x045F) with offset in dBm —
+			 * the vendor way to change TX power on an active radio.
+			 * SET_TPC_CONFIG on a beaconing radio crashes the LM core,
+			 * so the full TPC reload with the new clamp is deferred to
+			 * the next start_ap.
+			 */
+			u8 off = (radio->tx_power_dbm > 0) ?
+				 (u8)(max_dbm - radio->tx_power_dbm) : 0;
 
-		wave600_send_power_limit_offset_radio(radio, off);
+			wave600_send_power_limit_offset_radio(radio, off);
+		}
 	}
 
+	mutex_unlock(&radio->vap_lock);
 	return 0;
 }
 
