@@ -156,6 +156,8 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 	/* ------------------------------------------------------------------ */
 	wave600_write32(wdev, WAVE600_MAC_GEN_HOST_IRQ_MASK, 0);
 	mmiowb();
+	wdev->ipc.irq_enabled = false;
+	tasklet_kill(&wdev->ipc.tasklet);
 
 	cancel_delayed_work(&wdev->telemetry_work);
 	wave600_dma_stop_netdev(wdev);
@@ -225,12 +227,7 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 	/* ------------------------------------------------------------------ */
 	/* 2. Hardware Reset & Core Bring-up                                   */
 	/* ------------------------------------------------------------------ */
-	wave600_hw_put_cpus_to_reset(wdev);
-	msleep(20);
-
-	wave600_write32(wdev, WAVE600_MAC_GEN_PHI_IRQ_CLEAR, 0x1);
-	mmiowb();
-
+	/* wave600_hw_init() calls wave600_hw_reset() first (SOC_SOFT_RESET -> 40 MHz XO) */
 	ret = wave600_hw_init(wdev);
 	if (ret) {
 		dev_err(wdev->dev, "recovery: hardware re-init failed: %d\n", ret);
@@ -293,6 +290,12 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 	/* ------------------------------------------------------------------ */
 	/* 4. RF Re-configuration & Calibration                                */
 	/* ------------------------------------------------------------------ */
+	if (wdev->cal_buf && wdev->cal_buf_size)
+		memset(wdev->cal_buf, 0, wdev->cal_buf_size);
+
+	if (wdev->reg_domain_region)
+		wave600_send_reg_domain_config(wdev, wdev->reg_domain_region);
+
 	ret = wave600_cal_init(wdev);
 	if (ret) {
 		dev_err(wdev->dev, "recovery: RF calibration re-init failed: %d\n", ret);
@@ -331,6 +334,7 @@ static void wave600_recovery_work_fn(struct work_struct *work)
 		}
 	}
 	wave600_dma_enable_napi(wdev);
+	napi_schedule(&wdev->dma.napi);
 
 	for (i = 0; i < 2; i++) {
 		int v;

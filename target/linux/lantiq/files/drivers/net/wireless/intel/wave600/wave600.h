@@ -144,7 +144,17 @@ struct wave600_vap {
 	/* AP parameters preserved across recovery */
 	u16 beacon_interval;
 	u16 dtim_period;
+	u8 he_bss_color;
+	bool has_he_bss_color;
 	struct wave600_umi_beacon_set beacon_set_params;
+
+	/* Group keys preserved across recovery (indices 0..3) */
+	struct {
+		bool valid;
+		struct wave600_umi_set_key req;
+	} group_keys[4];
+	bool has_default_group_key;
+	u8 default_group_key_idx;
 };
 
 struct wave600_vif_priv {

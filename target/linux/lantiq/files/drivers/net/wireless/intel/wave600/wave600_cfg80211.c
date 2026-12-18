@@ -131,6 +131,15 @@ static int wave600_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *nde
 	}
 	vap->beacon_interval = (settings && settings->beacon_interval) ? settings->beacon_interval : 100;
 	vap->dtim_period = (settings && settings->dtim_period) ? settings->dtim_period : 2;
+	if (settings && settings->he_oper) {
+		u32 oper_params = le32_to_cpu(settings->he_oper->he_oper_params);
+
+		vap->he_bss_color = (u8)((oper_params & IEEE80211_HE_OPERATION_BSS_COLOR_MASK) >>
+					 IEEE80211_HE_OPERATION_BSS_COLOR_OFFSET);
+		vap->has_he_bss_color = true;
+	} else {
+		vap->has_he_bss_color = false;
+	}
 
 	dev_info(wdev->dev, "Radio %u VAP %u (%s) start_ap: SSID '%.*s' band %s channel %d (low %u, idx %u) width %d\n",
 		 radio->radio_idx, vap->vap_id, ndev->name,
@@ -270,6 +279,9 @@ out_unlock:
 	return ret;
 }
 
+static int wave600_set_default_key_idx(struct wave600_vap *vap,
+				       u16 key_type, u8 key_index);
+
 static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 {
 	struct wave600_radio *radio = vap->radio;
@@ -338,6 +350,9 @@ static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 	}
 
 	if (vap->beacon_dma && vap->beacon_set_params.part1_len) {
+		if (vap->beacon_buf && vap->beacon_len)
+			dma_sync_single_for_device(wdev->dev, vap->beacon_dma,
+						   vap->beacon_len, DMA_TO_DEVICE);
 		ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
 					    WAVE600_UM_MAN_SET_BEACON_TEMPLATE_REQ,
 					    WAVE600_MC_MAN_SET_BEACON_TEMPLATE_CFM,
@@ -362,6 +377,36 @@ static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 
 	wave600_send_ts_vap_configure(vap, 1, 1, 64);
 
+	/* Restore AP group keys (GTK) and default key index after AP setup */
+	{
+		int k;
+
+		for (k = 0; k < WAVE600_MAX_HW_KEY_INDEX; k++) {
+			struct wave600_umi_set_key kcfm;
+
+			if (!vap->group_keys[k].valid)
+				continue;
+
+			memset(&kcfm, 0, sizeof(kcfm));
+			ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
+						    WAVE600_UM_MAN_SET_KEY_REQ,
+						    WAVE600_MC_MAN_SET_KEY_CFM,
+						    &vap->group_keys[k].req,
+						    sizeof(vap->group_keys[k].req),
+						    &kcfm, sizeof(kcfm), 2000,
+						    vap->vap_id);
+			if (ret || kcfm.status)
+				dev_warn(wdev->dev,
+					 "Radio %u VAP %u restore SET_KEY idx=%d failed: ret=%d status=%u\n",
+					 radio->radio_idx, vap->vap_id, k, ret,
+					 le16_to_cpu(kcfm.status));
+		}
+
+		if (vap->has_default_group_key)
+			wave600_set_default_key_idx(vap, WAVE600_UMI_RSN_GROUP_KEY,
+						    vap->default_group_key_idx);
+	}
+
 	return 0;
 }
 
@@ -375,6 +420,7 @@ int wave600_cfg80211_restore_radio(struct wave600_radio *radio)
 	mutex_lock(&radio->vap_lock);
 	radio->preactivated = false;
 	radio->radio_enabled = false;
+	radio->last_switch_type = 0;
 
 	for (i = 0; i < WAVE600_MAX_VAPS_PER_RADIO; i++) {
 		struct wave600_vap *vap = radio->vaps[i];
@@ -390,6 +436,7 @@ int wave600_cfg80211_restore_radio(struct wave600_radio *radio)
 			break;
 		}
 	}
+
 	mutex_unlock(&radio->vap_lock);
 	return ret;
 }
@@ -480,6 +527,9 @@ static void wave600_stop_vap_ap(struct wave600_vap *vap)
 
 	vap->ap_started = false;
 	vap->is_secure = false;
+	memset(vap->group_keys, 0, sizeof(vap->group_keys));
+	vap->has_default_group_key = false;
+	vap->default_group_key_idx = 0;
 	memset(vap->stations, 0, sizeof(vap->stations));
 	vap->num_stations = 0;
 
@@ -1394,6 +1444,11 @@ static int wave600_cfg80211_add_key(struct wiphy *wiphy,
 		return -EIO;
 	}
 
+	if (!pairwise && key_index < ARRAY_SIZE(vap->group_keys)) {
+		vap->group_keys[key_index].valid = true;
+		vap->group_keys[key_index].req = req;
+	}
+
 	dev_dbg(wdev->dev, "Radio %u SET_KEY confirmed: sid=0x%04x key_type=%u key_idx=%u\n",
 		radio->radio_idx, sid, key_type, key_index);
 
@@ -1459,7 +1514,15 @@ static int wave600_cfg80211_set_default_key(struct wiphy *wiphy,
 	dev_dbg(vap->radio->wdev->dev, "Radio %u VAP %u set_default_key: key_idx=%u unicast=%d multicast=%d\n",
 		vap->radio->radio_idx, vap->vap_id, key_index, unicast, multicast);
 
-	return wave600_set_default_key_idx(vap, WAVE600_UMI_RSN_GROUP_KEY, key_index);
+	{
+		int ret = wave600_set_default_key_idx(vap, WAVE600_UMI_RSN_GROUP_KEY, key_index);
+
+		if (!ret) {
+			vap->has_default_group_key = true;
+			vap->default_group_key_idx = key_index;
+		}
+		return ret;
+	}
 }
 
 static int wave600_cfg80211_set_default_mgmt_key(struct wiphy *wiphy,
