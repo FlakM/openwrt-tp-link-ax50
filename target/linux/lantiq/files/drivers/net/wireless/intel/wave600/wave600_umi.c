@@ -959,6 +959,8 @@ int wave600_send_set_bss(struct wave600_vap *vap,
 		u32 oper_params = le32_to_cpu(settings->he_oper->he_oper_params);
 		p.he_bss_color = (u8)((oper_params & IEEE80211_HE_OPERATION_BSS_COLOR_MASK) >>
 				      IEEE80211_HE_OPERATION_BSS_COLOR_OFFSET);
+	} else if (vap->has_he_bss_color) {
+		p.he_bss_color = vap->he_bss_color;
 	} else {
 		p.he_bss_color = 1;
 	}
