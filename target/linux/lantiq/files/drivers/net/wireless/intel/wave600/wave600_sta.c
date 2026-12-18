@@ -407,36 +407,44 @@ int wave600_cfg80211_change_station(struct wiphy *wiphy,
 		params ? params->sta_flags_set : 0, sid);
 
 	/*
-	 * When station completes 4-way handshake, hostapd authorizes the station:
-	 * Open the 802.1X filter via UM_MAN_SET_802_1X_FILTER_REQ (0x0446).
-	 * Vendor core.c:9674-9690 _mtlk_send_filter_req.
+	 * Sync 802.1X filter state via UM_MAN_SET_802_1X_FILTER_REQ (0x0446),
+	 * matching vendor core.c:9752-9778 (_mtlk_send_filter_req):
+	 *  - Close filter (0) when NL80211_STA_FLAG_AUTHORIZED is cleared (e.g. WPA_REAUTH).
+	 *  - Open filter (1) when NL80211_STA_FLAG_AUTHORIZED is set.
+	 *  - Skip redundant IPC if the filter is already in the requested state.
 	 */
-	if (sid >= 0 && params && (params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED)) && vap->is_secure) {
-		struct wave600_umi_802_1x_filter req;
-		struct wave600_umi_802_1x_filter cfm;
-		int ret;
+	if (sta && sid >= 0 && params &&
+	    (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED)) &&
+	    vap->is_secure) {
+		bool authorize = !!(params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED));
 
-		memset(&req, 0, sizeof(req));
-		req.sid = cpu_to_le16((u16)sid);
-		req.is_filter_open = 1;
+		if (sta->is_authorized != authorize) {
+			struct wave600_umi_802_1x_filter req;
+			struct wave600_umi_802_1x_filter cfm;
+			int ret;
 
-		ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
-					    WAVE600_UM_MAN_SET_802_1X_FILTER_REQ,
-					    WAVE600_MC_MAN_SET_802_1X_FILTER_CFM,
-					    &req, sizeof(req),
-					    &cfm, sizeof(cfm), 2000,
-					    vap->vap_id);
-		if (ret)
-			dev_warn(wdev->dev, "Radio %u SET_802_1X_FILTER IPC failed: %d\n",
-				 radio->radio_idx, ret);
-		else if (cfm.status)
-			dev_warn(wdev->dev, "Radio %u SET_802_1X_FILTER rejected by FW: status=%u\n",
-				 radio->radio_idx, le16_to_cpu(cfm.status));
-		else {
-			if (sta)
-				sta->is_authorized = true;
-			dev_dbg(wdev->dev, "Radio %u SET_802_1X_FILTER %pM (sid %u) OPENED\n",
-				radio->radio_idx, mac, sid);
+			memset(&req, 0, sizeof(req));
+			req.sid = cpu_to_le16((u16)sid);
+			req.is_filter_open = authorize ? 1 : 0;
+
+			ret = wave600_ipc_cmd_radio(wdev, radio->radio_idx,
+						    WAVE600_UM_MAN_SET_802_1X_FILTER_REQ,
+						    WAVE600_MC_MAN_SET_802_1X_FILTER_CFM,
+						    &req, sizeof(req),
+						    &cfm, sizeof(cfm), 2000,
+						    vap->vap_id);
+			if (ret) {
+				dev_warn(wdev->dev, "Radio %u SET_802_1X_FILTER IPC failed: %d\n",
+					 radio->radio_idx, ret);
+			} else if (cfm.status) {
+				dev_warn(wdev->dev, "Radio %u SET_802_1X_FILTER rejected by FW: status=%u\n",
+					 radio->radio_idx, le16_to_cpu(cfm.status));
+			} else {
+				sta->is_authorized = authorize;
+				dev_dbg(wdev->dev, "Radio %u SET_802_1X_FILTER %pM (sid %u) %s\n",
+					radio->radio_idx, mac, sid,
+					authorize ? "OPENED" : "CLOSED");
+			}
 		}
 	}
 

@@ -361,6 +361,10 @@ int grx500_umt_enable(u32 umt_id, u32 ep_id, bool enable)
 	}
 
 	WRITE_ONCE(port->enabled, enable);
+	if (enable && port->dqpc_reg) {
+		port->dq_idx = __raw_readl(port->dqpc_reg);
+		port->sw_last_dqpc = port->dq_idx;
+	}
 	if (!port->dqpc_reg)
 		grx500_umt_hw_enable(ctx, umt_id, enable);
 	spin_unlock_irqrestore(&port->lock, flags);
