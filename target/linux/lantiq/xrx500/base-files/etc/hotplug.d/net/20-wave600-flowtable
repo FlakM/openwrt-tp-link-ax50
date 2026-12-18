@@ -1,0 +1,21 @@
+#!/bin/sh
+
+[ "$ACTION" = "add" ] || exit 0
+
+case "$INTERFACE" in
+	phy*-ap*)
+		;;
+	*)
+		exit 0
+		;;
+esac
+
+[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || exit 0
+
+# Coalesce rapid VAP additions and wait briefly for netifd to attach the port to its bridge.
+mkdir /var/lock/wave600-fw4-reload.lock 2>/dev/null || exit 0
+(
+	sleep 2
+	rmdir /var/lock/wave600-fw4-reload.lock 2>/dev/null
+	/etc/init.d/firewall reload
+) >/dev/null 2>&1 &
