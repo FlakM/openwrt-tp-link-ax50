@@ -1,90 +1,93 @@
 #!/usr/bin/env bash
-# Flash OpenWrt from stock with a one-shot boot, verify Internet, make it permanent
-# or roll back to stock and restore the original stock config.
-# Usage: install-with-rollback.sh <fullimage> <web-password-file> [--dry-run]
+# Staged, self-reverting OpenWrt install from stock.
+#   probe: unlock stock SSH, verify U-Boot saveenv with a harmless test boot of stock
+#   flash: write OpenWrt to the inactive bank, boot it once, keep it only if Internet works
+# Usage: install-with-rollback.sh <probe|flash> <fullimage> <web-password-file>
 set -u
-img=$1 pwfile=$2 mode=${3:-}
+stage=$1 img=$2 pwfile=$3
 ip=192.168.0.1
 key=~/.ssh/ax50_ed25519
 dir=$(cd "$(dirname "$0")" && pwd)
-bak=$(pwd)/out/backups
+out=$(pwd)/out
+bak=$out/backups
 log() { echo "[$(date +%T)] $*"; }
 ssh_r() { ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 \
   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@$ip "$@"; }
 online() { curl -fsS -m 8 -o /dev/null https://1.1.1.1/cdn-cgi/trace; }
 stock_ui() { curl -fsS -m 5 "http://$ip/" | grep -q webpages/login.html; }
+stock_down() { ! stock_ui; }
 wait_for() {
-  local secs=$1
-  shift
+  local secs=$1; shift
   local end=$((SECONDS + secs))
-  while ((SECONDS < end)); do
-    "$@" >/dev/null 2>&1 && return 0
-    sleep 10
-  done
+  while ((SECONDS < end)); do "$@" >/dev/null 2>&1 && return 0; sleep 10; done
   return 1
 }
-latest() { find "$bak" -name "$1" -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-; }
+flasher() { python3 -I "$dir/flash-fullimage.py" --password "$(cat "$pwfile")" "$@" "$ip" "$img"; }
+# Stock re-opens telnet from cron once a minute after a reboot; retry until it answers.
+flasher_retry() {
+  local end=$((SECONDS + 360)) rc
+  while :; do
+    flasher --skip-config-unlock "$@"; rc=$?
+    { [ $rc != 1 ] || ((SECONDS > end)); } && return $rc
+    sleep 15
+  done
+}
 restore_stock_config() {
   local orig
-  orig=$(latest 'tplink_config_orig_*.bin')
-  [ -n "$orig" ] || {
-    log "no original stock config backup"
-    return 1
-  }
-  wait_for 300 stock_ui || {
-    log "stock web UI not reachable"
-    return 1
-  }
-  python3 -I "$dir/restore-stock-config.py" "$ip" "$orig" "$pwfile" &&
-    log "original stock config restored (unlock removed), router reboots"
+  orig=$(find "$bak" -name 'tplink_config_orig_*.bin' -printf '%T@ %p\n' | sort -n | head -n1 | cut -d' ' -f2-)
+  [ -n "$orig" ] || { log "no original stock config backup"; return 1; }
+  python3 -I "$dir/restore-stock-config.py" "$ip" "$orig" "$pwfile"
 }
 
-online || {
-  log "no Internet before flashing, abort"
-  exit 1
-}
-log "preflight ok"
+online || { log "no Internet, abort"; exit 1; }
+mkdir -p "$bak"
 
-python3 -I "$dir/flash-fullimage.py" --oneshot ${mode:+$mode} --password "$(cat "$pwfile")" "$ip" "$img"
-rc=$?
-if [ "$mode" = --dry-run ]; then
-  log "dry-run rc=$rc; restoring original stock config"
-  restore_stock_config
-  exit $rc
-fi
-[ $rc = 0 ] || {
-  log "flasher failed rc=$rc"
-  restore_stock_config
-  exit 2
-}
+case $stage in
+probe)
+  flasher --saveenv-test; rc=$?
+  if [ $rc = 10 ]; then
+    log "test armed, waiting for stock to come back"
+    sleep 60
+    wait_for 420 online || { log "stock did not come back online"; exit 4; }
+    flasher_retry --saveenv-test; rc=$?
+  fi
+  [ $rc = 0 ] || { log "saveenv test failed rc=$rc; stock keeps running"; exit 2; }
+  touch "$out/saveenv-verified"
+  flasher_retry --oneshot --dry-run
+  log "PROBE OK"
+  ;;
+flash)
+  [ -f "$out/saveenv-verified" ] || { log "run probe first"; exit 1; }
+  flasher_retry --oneshot --no-reboot || { log "flasher failed; stock keeps running"; exit 2; }
+  log "restoring original stock config (removes unlock) which reboots the router"
+  restore_stock_config || { log "config restore failed; router still on stock, env armed"; exit 6; }
+  wait_for 240 stock_down || { log "router did not reboot; still on stock, env armed"; exit 6; }
 
-log "waiting for OpenWrt SSH (one-shot boot)"
-if wait_for 300 ssh_r true; then
-  ssh_r 'cat /etc/openwrt_release; ifstatus wan | head -n 20' || true
-  log "waiting for Internet"
-  if wait_for 360 online && ssh_r 'ping -c3 -W2 1.1.1.1' >/dev/null; then
-    ssh_r 'cat > /tmp/a.bin && mtd write /tmp/a.bin ubootconfigA' <"$bak/permanent_ubootconfigA.bin" &&
-      ssh_r 'cat > /tmp/b.bin && mtd write /tmp/b.bin ubootconfigB' <"$bak/permanent_ubootconfigB.bin" &&
-      {
+  log "waiting for OpenWrt SSH (one-shot boot)"
+  if wait_for 420 ssh_r true; then
+    ssh_r 'cat /etc/openwrt_release; ifstatus wan | head -n 20' || true
+    log "waiting for Internet"
+    if wait_for 360 online && ssh_r 'ping -c3 -W2 1.1.1.1' >/dev/null; then
+      ssh_r 'cat > /tmp/a.bin && mtd write /tmp/a.bin ubootconfigA' <"$bak/permanent_ubootconfigA.bin" &&
+        ssh_r 'cat > /tmp/b.bin && mtd write /tmp/b.bin ubootconfigB' <"$bak/permanent_ubootconfigB.bin" &&
+        ssh_r 'touch /etc/ax50-confirmed && sync' && {
         log "OK: OpenWrt works and is now the permanent boot slot"
         exit 0
       }
-    log "OpenWrt works but making it permanent failed; next reboot returns to stock"
-    exit 5
+      log "OpenWrt works but confirming failed; it will reboot to stock within 15 min"
+      exit 5
+    fi
+    log "Internet check failed, rebooting to stock"
+    ssh_r 'logread | tail -n 150' >"$out/openwrt-fail.log" 2>&1 || true
+    ssh_r 'sync; (sleep 1; reboot) >/dev/null 2>&1 &' || true
+  else
+    log "OpenWrt SSH never came up; waiting for panic/watchdog reboot into stock"
   fi
-  log "Internet check failed"
-  ssh_r 'logread | tail -n 100' >"$(pwd)/out/openwrt-fail.log" 2>&1 || true
-  ssh_r 'cat > /tmp/a.bin && mtd write /tmp/a.bin ubootconfigA' < "$(latest 'ubootconfigA_*.bin')" || true
-  ssh_r 'cat > /tmp/b.bin && mtd write /tmp/b.bin ubootconfigB' < "$(latest 'ubootconfigB_*.bin')" || true
-  ssh_r 'sync; (sleep 1; reboot) >/dev/null 2>&1 &' || true
-else
-  log "OpenWrt SSH never came up; waiting for panic reboot into stock"
-fi
-
-if wait_for 600 stock_ui && wait_for 300 online; then
-  log "ROLLED BACK: stock firmware active, Internet works"
-  restore_stock_config
-  exit 3
-fi
-log "ROLLBACK NOT CONFIRMED: power-cycle the router; one-shot env boots stock"
-exit 4
+  if wait_for 1500 stock_ui && wait_for 300 online; then
+    log "ROLLED BACK: stock firmware active, Internet works"
+    exit 3
+  fi
+  log "ROLLBACK NOT CONFIRMED: power-cycle the router; the saved env boots stock"
+  exit 4
+  ;;
+esac
