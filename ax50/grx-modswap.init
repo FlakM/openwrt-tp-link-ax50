@@ -1,0 +1,49 @@
+#!/bin/sh /etc/rc.common
+# Preinit loads the grx500 drivers from the ROM before the overlay exists.
+# If newer builds of grx500-pae/grx500-datapath sit in the overlay, swap them
+# in before the rest of the modules and the network come up.
+# A swap that does not finish is not retried: remove /etc/grx-swap-pending
+# to try again. Revert for good:
+#   cp /rom/lib/modules/$(uname -r)/grx500-{pae,datapath}.ko /lib/modules/$(uname -r)/
+START=09
+M=/lib/modules/$(uname -r)
+P=/etc/grx-swap-pending
+
+swap() {
+	rmmod grx500_dsa
+	rmmod grx500_datapath
+	rmmod grx500_pae
+	insmod $M/grx500-pae.ko
+	insmod $M/grx500-datapath.ko
+	insmod $M/grx500-dsa.ko
+	sleep 2
+	[ -d /sys/class/net/wan ]
+}
+
+boot() {
+	local m need=0
+
+	for m in grx500-pae grx500-datapath; do
+		cmp -s /rom$M/$m.ko $M/$m.ko || need=1
+	done
+	if [ $need = 1 ]; then
+		if [ -f $P ]; then
+			logger -t grx-modswap "earlier swap failed, keeping ROM modules"
+		else
+			touch $P
+			sync
+			( sleep 180; [ -f $P ] && reboot -f ) &
+			swap >/dev/null 2>&1 && rm -f $P
+			sync
+		fi
+	fi
+	# Only the new datapath can offload PPPoE; the old one corrupts it.
+	grep -q pae_pppoe /sys/devices/platform/*datapath*/status 2>/dev/null || {
+		[ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = 1 ] && {
+			uci set firewall.@defaults[0].flow_offloading_hw=0
+			uci commit firewall
+			logger -t grx-modswap "hardware offload disabled: old datapath loaded"
+		}
+	}
+	return 0
+}
