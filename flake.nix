@@ -30,7 +30,7 @@
             quilt rsync swig unzip util-linux wget which xz zlib zstd
           ];
         extraOutputsToInstall = [ "dev" ];
-        profile = "export hardeningDisable=all";
+        profile = "export hardeningDisable=all FAKEROOTDONTTRYCHOWN=1";
       };
       build = pkgs.writeShellScript "ax50-build" ''
         set -eu

@@ -825,6 +825,7 @@ def main() -> int:
         help="Erase OpenWrt overlay settings (firstboot -y) before rebooting",
     )
     parser.add_argument("--skip-config-unlock", action="store_true", help="Skip Web UI config backup/restore unlock (use already-open telnet/SSH)")
+    parser.add_argument("--saveenv-test", action="store_true", help="Verify U-Boot saveenv on stock: first run arms the test and reboots (rc 10), second run checks it (rc 0 ok, 11 failed)")
     parser.add_argument("--oneshot", action="store_true", help="Boot the new OpenWrt slot once; next reset returns to the previous bootcmd")
     parser.add_argument("--dry-run", action="store_true", help="Only verify the image and router state without writing")
     parser.add_argument(
@@ -1034,6 +1035,9 @@ def main() -> int:
 
         ok_a, flags_a, env_a = parse_uboot_env(raw_a)
         ok_b, flags_b, env_b = parse_uboot_env(raw_b)
+        if ok_a and ok_b and 0 < ((flags_b - flags_a) & 0xFF) < 128:
+            ok_a = False
+            print(f"      ubootconfigB is newer (flags A=0x{flags_a:02x}, B=0x{flags_b:02x})")
         if ok_a:
             env = env_a
             cur_flags = flags_a
@@ -1047,6 +1051,30 @@ def main() -> int:
 
         if "ethaddr" not in env:
             sys.exit("[ERROR] U-Boot environment is missing MAC address (ethaddr)! Aborting for safety.")
+
+        if args.dry_run or args.saveenv_test:
+            for k in sorted(env):
+                print(f"      env {k}={env[k]}")
+
+        if args.saveenv_test:
+            if env.get("saveenv_ok") == "1" and env.get("bootcmd") == "run stock_boot":
+                print("\n[SAVEENV VERIFIED] U-Boot persisted the one-shot bootcmd switch.")
+                return 0
+            if "saveenv_ok" in env or "stock_boot" in env:
+                print("\n[SAVEENV FAILED] Test env was booted but U-Boot did not persist it.")
+                return 11
+            test_env = dict(env)
+            test_env["stock_boot"] = env["bootcmd"]
+            test_env["bootcmd"] = "setenv saveenv_ok 1; setenv bootcmd run stock_boot; saveenv; run stock_boot"
+            t_a = build_uboot_env(test_env, (cur_flags + 2) & 0xFF, len(raw_a))
+            t_b = build_uboot_env(test_env, (cur_flags + 1) & 0xFF, len(raw_b))
+            ssh.run("cat > /tmp/ubootconfigB.bin && mtd write /tmp/ubootconfigB.bin ubootconfigB && rm -f /tmp/ubootconfigB.bin", input_bytes=t_b)
+            ssh.run("cat > /tmp/ubootconfigA.bin && mtd write /tmp/ubootconfigA.bin ubootconfigA && rm -f /tmp/ubootconfigA.bin", input_bytes=t_a)
+            if ssh.run(f"dd if=/dev/{mtd_map['ubootconfigA']} bs=16384 count=1 2>/dev/null").stdout != t_a[:UBOOT_ENV_SIZE]:
+                sys.exit("[ERROR] Read-back verification of test ubootconfigA failed!")
+            print("\n[SAVEENV TEST ARMED] Rebooting stock with the test bootcmd...")
+            ssh.run("sync; (sleep 1; reboot) >/dev/null 2>&1 &", check=False)
+            return 10
 
         # Prepare updated U-Boot environment variables
         new_env = dict(env)
@@ -1084,9 +1112,10 @@ def main() -> int:
             open("out/backups/permanent_ubootconfigB.bin", "wb").write(
                 build_uboot_env(new_env, (cur_flags + 3) & 0xFF, len(raw_b)))
             restore = [f"setenv {k} {env[k]}" for k in ("active_bank", "update_chk", "kernel_vol", "rootfs_vol", "rootfsname") if k in env]
-            if any(" " in env[k] for k in ("active_bank", "update_chk", "kernel_vol", "rootfs_vol", "rootfsname") if k in env):
-                sys.exit("[ERROR] Unexpected spaces in stock boot variables; refusing one-shot env.")
-            new_env["stock_boot"] = env["bootcmd"]
+            if any(re.search(r"[\s;$'\"\\]", env[k]) for k in ("active_bank", "update_chk", "kernel_vol", "rootfs_vol", "rootfsname") if k in env):
+                sys.exit("[ERROR] Unexpected characters in stock boot variables; refusing one-shot env.")
+            if env["bootcmd"] != "run stock_boot" or "stock_boot" not in env:
+                new_env["stock_boot"] = env["bootcmd"]
             new_env["oneshot"] = "; ".join(["setenv bootcmd run stock_boot", *restore, "saveenv"])
             new_env["bootcmd"] = f"run oneshot; run boot_slot{target_slot.lower()}"
             print(f"      One-shot boot: stock bootcmd='{env['bootcmd']}', oneshot='{new_env['oneshot']}'")
