@@ -2303,6 +2303,26 @@ static int grx500_ft_block_cb(enum tc_setup_type type, void *type_data,
 	}
 }
 
+/* nf_tables unbinds the block before it destroys the flowtable, so no
+ * FLOW_CLS_DESTROY ever arrives for the flows still installed. PAE sessions
+ * do not age out on their own.
+ */
+static void grx500_pae_flush(struct grx500_datapath *dp)
+{
+	struct grx500_pae_flow_entry *entry;
+	struct hlist_node *tmp;
+	int bkt;
+
+	mutex_lock(&dp->pae_lock);
+	hash_for_each_safe(dp->pae_flows, bkt, tmp, entry, hnode) {
+		grx500_pae_session_del(dp->pae, entry->session_idx);
+		hash_del(&entry->hnode);
+		kfree(entry);
+		dp->pae_del_cnt++;
+	}
+	mutex_unlock(&dp->pae_lock);
+}
+
 static int grx500_setup_tc(struct net_device *ndev, enum tc_setup_type type,
 			   void *type_data)
 {
@@ -2334,8 +2354,10 @@ static int grx500_setup_tc(struct net_device *ndev, enum tc_setup_type type,
 		block_cb = flow_block_cb_lookup(f->block, grx500_ft_block_cb, dp);
 		if (!block_cb)
 			return 0;
-		if (!flow_block_cb_decref(block_cb))
+		if (!flow_block_cb_decref(block_cb)) {
 			flow_block_cb_remove(block_cb, f);
+			grx500_pae_flush(dp);
+		}
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -3353,9 +3375,7 @@ err_sysfs:
 static void grx500_datapath_remove(struct platform_device *pdev)
 {
 	struct grx500_datapath *dp = platform_get_drvdata(pdev);
-	struct grx500_pae_flow_entry *entry;
-	struct hlist_node *tmp;
-	int bkt, i;
+	int i;
 
 	for (i = 0; i < GRX500_DCDP_MAX_RADIOS; i++) {
 		if (dp->dcdp_ports[i].active)
@@ -3370,12 +3390,8 @@ static void grx500_datapath_remove(struct platform_device *pdev)
 	grx500_shutdown(dp);
 	unregister_netdevice(dp->ndev);
 	rtnl_unlock();
-	mutex_lock(&dp->pae_lock);
-	hash_for_each_safe(dp->pae_flows, bkt, tmp, entry, hnode) {
-		hash_del(&entry->hnode);
-		kfree(entry);
-	}
-	mutex_unlock(&dp->pae_lock);
+	if (dp->pae)
+		grx500_pae_flush(dp);
 	grx500_pae_destroy(dp->pae);
 	netif_napi_del(&dp->napi);
 	free_netdev(dp->ndev);
