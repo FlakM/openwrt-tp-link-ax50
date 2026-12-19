@@ -20,6 +20,7 @@
 #define GRX500_PAE_PPPOE_SIZE		16
 #define GRX500_PAE_MTU_SIZE		8
 #define GRX500_PAE_SMAC_SIZE		256
+#define GRX500_PAE_CHAIN_MAX		15
 
 #define GRX500_PAE_TBL_SESSION		0x00
 #define GRX500_PAE_TBL_IP		0x01
@@ -111,6 +112,8 @@ struct grx500_pae_sess_node {
 	s16 prev;
 	s16 next;
 	u16 hw_next;
+	u16 hval;
+	u16 nventries;
 	u16 src_ip_idx;
 	u16 dst_ip_idx;
 	u16 nat_ip_idx;
@@ -508,6 +511,11 @@ static void grx500_pae_pppoe_put(struct grx500_pae_ctx *ctx, u16 idx)
 	grx500_pae_rtbl_write(ctx, &prog);
 }
 
+/* Session entries form per-hash search chains that start at the entry whose
+ * index equals the hash. An entry that still anchors sessions of its own hash
+ * stays linked (invalid in hardware, next pointer intact) after the session
+ * stored in it is gone, exactly like the vendor switch API does.
+ */
 static void grx500_pae_unlink_free(struct grx500_pae_ctx *ctx, u16 idx)
 {
 	s16 prev = ctx->sess[idx].prev;
@@ -524,12 +532,55 @@ static void grx500_pae_unlink_free(struct grx500_pae_ctx *ctx, u16 idx)
 		ctx->free_tail = prev;
 
 	ctx->sess[idx].free_flag = false;
+	ctx->sess[idx].prev = -1;
+	ctx->sess[idx].next = -1;
+	ctx->sess[idx].hw_next = idx;
 	ctx->free_count--;
 }
 
-static void grx500_pae_link_free(struct grx500_pae_ctx *ctx, u16 idx)
+static int grx500_pae_sess_set_next(struct grx500_pae_ctx *ctx, u16 idx)
 {
-	ctx->sess[idx].valid = false;
+	struct grx500_pae_tbl_prog prog = { 0 };
+	int ret;
+
+	prog.table = GRX500_PAE_TBL_SESSION;
+	prog.index = idx;
+	prog.op_mode = GRX500_PAE_OP_READ;
+	ret = grx500_pae_rtbl_read(ctx, &prog);
+	if (ret)
+		return ret;
+
+	prog.op_mode = GRX500_PAE_OP_SESS_NEXT;
+	prog.valid = ctx->sess[idx].valid;
+	prog.key[5] = ctx->sess[idx].hw_next;
+	prog.key[4] &= ~BIT(15);
+	if (ctx->sess[idx].valid)
+		prog.key[4] |= BIT(15);
+	return grx500_pae_rtbl_write(ctx, &prog);
+}
+
+/* Drop an entry that no longer holds or anchors a session from its chain. */
+static void grx500_pae_sess_release(struct grx500_pae_ctx *ctx, u16 idx)
+{
+	struct grx500_pae_tbl_prog prog = { 0 };
+	s16 prev = ctx->sess[idx].prev;
+	s16 next = ctx->sess[idx].next;
+
+	if (next >= 0)
+		ctx->sess[next].prev = prev;
+	if (prev >= 0) {
+		ctx->sess[prev].next = next;
+		ctx->sess[prev].hw_next = next >= 0 ? next : prev;
+		grx500_pae_sess_set_next(ctx, prev);
+	}
+
+	prog.table = GRX500_PAE_TBL_SESSION;
+	prog.index = idx;
+	prog.op_mode = GRX500_PAE_OP_WRITE;
+	prog.key[5] = idx;
+	grx500_pae_rtbl_write(ctx, &prog);
+
+	ctx->sess[idx].hw_next = idx;
 	ctx->sess[idx].free_flag = true;
 	ctx->sess[idx].prev = ctx->free_tail;
 	ctx->sess[idx].next = -1;
@@ -541,6 +592,35 @@ static void grx500_pae_link_free(struct grx500_pae_ctx *ctx, u16 idx)
 	ctx->free_count++;
 }
 
+/* Pick the entry for a new session of hash @bucket. *@link_to is set to the
+ * chain tail when a fresh entry has to be appended once it is programmed.
+ */
+static int grx500_pae_sess_pick(struct grx500_pae_ctx *ctx, u16 bucket,
+				s16 *link_to)
+{
+	int idx = bucket, steps = 0;
+
+	*link_to = -1;
+	if (ctx->sess[idx].free_flag) {
+		grx500_pae_unlink_free(ctx, idx);
+		return idx;
+	}
+	while (ctx->sess[idx].valid) {
+		if (ctx->sess[idx].next < 0) {
+			if (ctx->free_head < 0)
+				return -ENOSPC;
+			*link_to = idx;
+			idx = ctx->free_head;
+			grx500_pae_unlink_free(ctx, idx);
+			return idx;
+		}
+		if (++steps >= GRX500_PAE_CHAIN_MAX)
+			return -ENOSPC;
+		idx = ctx->sess[idx].next;
+	}
+	return idx;
+}
+
 int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 			   const struct grx500_pae_flow *flow,
 			   u16 *session_idx)
@@ -549,6 +629,7 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	u16 src_ip_idx = 0, dst_ip_idx = 0, nat_ip_idx = 0;
 	u16 smac_idx = 0, dmac_idx = 0, mtu_idx = 0, pppoe_idx = 0;
 	u16 bucket, idx;
+	s16 link_to;
 	int ret;
 
 	if (!ctx || !flow || !session_idx)
@@ -588,40 +669,14 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	}
 
 	bucket = grx500_pae_hash(flow);
-	if (!ctx->sess[bucket].valid) {
-		idx = bucket;
-		grx500_pae_unlink_free(ctx, idx);
-		ctx->sess[idx].prev = -1;
-		ctx->sess[idx].next = -1;
-	} else {
-		s16 tail = bucket;
-
-		if (ctx->free_count == 0 || ctx->free_head < 0) {
-			ret = -ENOSPC;
-			goto err_pppoe;
-		}
-		while (ctx->sess[tail].next >= 0)
-			tail = ctx->sess[tail].next;
-
-		idx = ctx->free_head;
-		grx500_pae_unlink_free(ctx, idx);
-		ctx->sess[tail].next = idx;
-		ctx->sess[idx].prev = tail;
-		ctx->sess[idx].next = -1;
-		ctx->sess[tail].hw_next = idx;
-
-		prog.table = GRX500_PAE_TBL_SESSION;
-		prog.index = tail;
-		prog.op_mode = GRX500_PAE_OP_SESS_NEXT;
-		prog.key[5] = idx;
-		ret = grx500_pae_rtbl_write(ctx, &prog);
-		if (ret)
-			goto err_pppoe;
-		memset(&prog, 0, sizeof(prog));
-	}
+	ret = grx500_pae_sess_pick(ctx, bucket, &link_to);
+	if (ret < 0)
+		goto err_pppoe;
+	idx = ret;
 
 	ctx->sess[idx].valid = true;
-	ctx->sess[idx].hw_next = idx;
+	ctx->sess[idx].hval = bucket;
+	ctx->sess[bucket].nventries++;
 	ctx->sess[idx].src_ip_idx = src_ip_idx;
 	ctx->sess[idx].dst_ip_idx = dst_ip_idx;
 	ctx->sess[idx].nat_ip_idx = nat_ip_idx;
@@ -642,7 +697,7 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	prog.key[2] = flow->dst_port;
 	prog.key[3] = flow->src_port;
 	prog.key[4] = (flow->ext_id & 0xff) | BIT(15);
-	prog.key[5] = idx;
+	prog.key[5] = ctx->sess[idx].hw_next;
 
 	prog.val[0] = flow->dst_port_map;
 	prog.val[1] = (flow->dst_subif_id & 0x1fff) << 3;
@@ -659,6 +714,12 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 		       ((flow->ttl_dec ? 1 : 0) << 12);
 
 	ret = grx500_pae_rtbl_write(ctx, &prog);
+	if (!ret && link_to >= 0) {
+		ctx->sess[link_to].next = idx;
+		ctx->sess[idx].prev = link_to;
+		ctx->sess[link_to].hw_next = idx;
+		ret = grx500_pae_sess_set_next(ctx, link_to);
+	}
 	if (ret)
 		goto err_sess;
 
@@ -667,7 +728,10 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	return 0;
 
 err_sess:
-	grx500_pae_link_free(ctx, idx);
+	ctx->sess[idx].valid = false;
+	ctx->sess[bucket].nventries--;
+	if (!ctx->sess[idx].nventries)
+		grx500_pae_sess_release(ctx, idx);
 err_pppoe:
 	if (flow->pppoe_en)
 		grx500_pae_pppoe_put(ctx, pppoe_idx);
@@ -695,6 +759,7 @@ int grx500_pae_session_del(struct grx500_pae_ctx *ctx, u16 session_idx)
 {
 	struct grx500_pae_tbl_prog prog = { 0 };
 	struct grx500_pae_sess_node *node;
+	u16 bucket;
 	int ret;
 
 	if (!ctx || session_idx >= GRX500_PAE_SESSION_SIZE)
@@ -707,31 +772,14 @@ int grx500_pae_session_del(struct grx500_pae_ctx *ctx, u16 session_idx)
 		return -ENOENT;
 	}
 
-	if (node->prev >= 0) {
-		s16 prev = node->prev;
-		s16 next = node->next;
-
-		ctx->sess[prev].next = next;
-		if (next >= 0)
-			ctx->sess[next].prev = prev;
-		ctx->sess[prev].hw_next = (next >= 0) ? next : prev;
-
-		prog.table = GRX500_PAE_TBL_SESSION;
-		prog.index = prev;
-		prog.op_mode = GRX500_PAE_OP_SESS_NEXT;
-		prog.key[5] = ctx->sess[prev].hw_next;
-		ret = grx500_pae_rtbl_write(ctx, &prog);
-		if (ret) {
-			mutex_unlock(&ctx->lock);
-			return ret;
-		}
-		memset(&prog, 0, sizeof(prog));
-	}
+	bucket = node->hval;
+	node->valid = false;
+	ctx->sess[bucket].nventries--;
 
 	prog.table = GRX500_PAE_TBL_SESSION;
 	prog.index = session_idx;
 	prog.op_mode = GRX500_PAE_OP_WRITE;
-	prog.valid = false;
+	prog.key[5] = node->hw_next;
 	ret = grx500_pae_rtbl_write(ctx, &prog);
 
 	grx500_pae_ip_put(ctx, node->dst_ip_idx);
@@ -745,7 +793,11 @@ int grx500_pae_session_del(struct grx500_pae_ctx *ctx, u16 session_idx)
 	if (node->has_pppoe)
 		grx500_pae_pppoe_put(ctx, node->pppoe_idx);
 
-	grx500_pae_link_free(ctx, session_idx);
+	if (bucket != session_idx && !ctx->sess[bucket].valid &&
+	    !ctx->sess[bucket].free_flag && !ctx->sess[bucket].nventries)
+		grx500_pae_sess_release(ctx, bucket);
+	if (!node->nventries)
+		grx500_pae_sess_release(ctx, session_idx);
 	mutex_unlock(&ctx->lock);
 	return ret;
 }
