@@ -1532,8 +1532,11 @@ static int grx500_poll(struct napi_struct *napi, int budget)
 				}
 			}
 		}
+		/* The CPU only read the frame: drop the lines it pulled into
+		 * the cache so the next packet in this buffer is not shadowed.
+		 */
 		dma_sync_single_for_device(dp->dev, ptr & ~7u,
-					2048 - (ptr - frame), DMA_BIDIRECTIONAL);
+					   len + offset, DMA_FROM_DEVICE);
 		grx500_cbm_cpu_return(dp, 0, frame);
 		done++;
 	}
@@ -1622,7 +1625,10 @@ static netdev_tx_t grx500_xmit(struct sk_buff *skb,
 	if (skb->len < ETH_ZLEN + GRX500_PMAC_SIZE)
 		memset(data + skb->len, 0,
 		       ETH_ZLEN + GRX500_PMAC_SIZE - skb->len);
-	dma_sync_single_for_device(dp->dev, frame, 2048, DMA_BIDIRECTIONAL);
+	/* Write back and evict only what was copied; the buffer may come
+	 * back as an RX frame later.
+	 */
+	dma_sync_single_for_device(dp->dev, addr, len, DMA_BIDIRECTIONAL);
 
 	/* Big-endian CBM CPU enqueue descriptor: DW0, DW1, address, DW3.
 	 * The final DW3 write hands the complete frame to CBM/TMU.
