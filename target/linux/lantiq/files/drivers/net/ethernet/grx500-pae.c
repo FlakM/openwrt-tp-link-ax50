@@ -261,13 +261,24 @@ static u16 grx500_pae_hash(const struct grx500_pae_flow *flow)
 	return grx500_pae_crc16(hdata, sizeof(hdata)) & (GRX500_PAE_SESSION_SIZE - 1);
 }
 
+static bool grx500_pae_ip_slot_free(struct grx500_pae_ctx *ctx, int i)
+{
+	int base = i & ~3;
+
+	if (ctx->ip_tbl[i].valid)
+		return false;
+	/* An IPv6 address owns the whole aligned group of four entries. */
+	return !(ctx->ip_tbl[base].valid && ctx->ip_tbl[base].is_ipv6);
+}
+
 static int grx500_pae_ip_alloc(struct grx500_pae_ctx *ctx, bool is_ipv6,
 			       const u32 addr[4], u16 *out_idx)
 {
 	struct grx500_pae_tbl_prog prog = { 0 };
+	int step = is_ipv6 ? 4 : 1;
 	int i, free_idx = -1, ret;
 
-	for (i = 0; i < GRX500_PAE_IP_SIZE; i++) {
+	for (i = 0; i < GRX500_PAE_IP_SIZE; i += step) {
 		if (ctx->ip_tbl[i].valid) {
 			if (ctx->ip_tbl[i].is_ipv6 == is_ipv6 &&
 			    (!is_ipv6 ? ctx->ip_tbl[i].addr[0] == addr[0] :
@@ -276,9 +287,15 @@ static int grx500_pae_ip_alloc(struct grx500_pae_ctx *ctx, bool is_ipv6,
 				*out_idx = i;
 				return 0;
 			}
-		} else if (free_idx < 0) {
-			free_idx = i;
+			continue;
 		}
+		if (free_idx >= 0)
+			continue;
+		if (is_ipv6 ? (!ctx->ip_tbl[i + 1].valid &&
+			       !ctx->ip_tbl[i + 2].valid &&
+			       !ctx->ip_tbl[i + 3].valid) :
+			      grx500_pae_ip_slot_free(ctx, i))
+			free_idx = i;
 	}
 	if (free_idx < 0)
 		return -ENOSPC;
@@ -289,8 +306,8 @@ static int grx500_pae_ip_alloc(struct grx500_pae_ctx *ctx, bool is_ipv6,
 	prog.valid = true;
 	if (is_ipv6) {
 		for (i = 0; i < 4; i++) {
-			prog.val[i * 2] = (addr[3 - i] >> 16) & 0xffff;
-			prog.val[i * 2 + 1] = addr[3 - i] & 0xffff;
+			prog.val[i * 2] = addr[3 - i] & 0xffff;
+			prog.val[i * 2 + 1] = (addr[3 - i] >> 16) & 0xffff;
 		}
 		prog.val[8] = BIT(15);
 	} else {
