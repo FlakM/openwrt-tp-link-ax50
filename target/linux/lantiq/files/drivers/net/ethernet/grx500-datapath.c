@@ -2015,7 +2015,7 @@ static int grx500_pae_cls_replace(struct grx500_datapath *dp,
 	 */
 	const struct flow_offload_tuple *tuple = (const void *)f->cookie;
 	u16 in_port_map, out_port_map, sess_idx;
-	bool in_pppoe = false;
+	bool in_pppoe = false, in_vlan = false, vlan_pop = false;
 	int i, ret;
 
 	if (!dp->pae) {
@@ -2032,6 +2032,7 @@ static int grx500_pae_cls_replace(struct grx500_datapath *dp,
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
+	      BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 	      BIT_ULL(FLOW_DISSECTOR_KEY_TCP))) {
 		dp->pae_last_stage = 2;
 		dp->pae_last_err = -EOPNOTSUPP;
@@ -2121,6 +2122,26 @@ static int grx500_pae_cls_replace(struct grx500_datapath *dp,
 			flow.pppoe_en = true;
 			flow.pppoe_sid = act->pppoe.sid;
 			break;
+		case FLOW_ACTION_VLAN_POP:
+			if (vlan_pop) {
+				dp->pae_last_stage = 6;
+				dp->pae_last_err = -EOPNOTSUPP;
+				dp->pae_replace_err++;
+				return -EOPNOTSUPP;
+			}
+			vlan_pop = true;
+			break;
+		case FLOW_ACTION_VLAN_PUSH:
+			if (flow.vlan_ins ||
+			    act->vlan.proto != htons(ETH_P_8021Q)) {
+				dp->pae_last_stage = 6;
+				dp->pae_last_err = -EOPNOTSUPP;
+				dp->pae_replace_err++;
+				return -EOPNOTSUPP;
+			}
+			flow.vlan_ins = true;
+			flow.vlan_id = act->vlan.vid;
+			break;
 		default:
 			dp->pae_last_stage = 6;
 			dp->pae_last_err = -EOPNOTSUPP;
@@ -2145,6 +2166,11 @@ static int grx500_pae_cls_replace(struct grx500_datapath *dp,
 	}
 
 	for (i = 0; i < tuple->encap_num; i++) {
+		if (tuple->encap[i].proto == htons(ETH_P_8021Q) &&
+		    tuple->encap_num == 1 && !tuple->in_vlan_ingress) {
+			in_vlan = true;
+			continue;
+		}
 		if (tuple->encap[i].proto != htons(ETH_P_PPP_SES) ||
 		    in_pppoe || flow.pppoe_en) {
 			dp->pae_last_stage = 10;
@@ -2153,6 +2179,21 @@ static int grx500_pae_cls_replace(struct grx500_datapath *dp,
 			return -EOPNOTSUPP;
 		}
 		in_pppoe = true;
+	}
+
+	/* The switch applies the tag treatment on the egress port, selected
+	 * through the sub-interface. Radios use that field for the station.
+	 * Rewriting one tag into another and PPPoE inside a VLAN are untested.
+	 */
+	flow.vlan_rem = in_vlan;
+	if (in_vlan != vlan_pop ||
+	    (flow.vlan_ins && (in_vlan || flow.pppoe_en)) ||
+	    ((in_vlan || flow.vlan_ins) &&
+	     IS_ERR(dsa_port_from_netdev(out_dev)))) {
+		dp->pae_last_stage = 11;
+		dp->pae_last_err = -EOPNOTSUPP;
+		dp->pae_replace_err++;
+		return -EOPNOTSUPP;
 	}
 
 	flow.dst_port_map = out_port_map;

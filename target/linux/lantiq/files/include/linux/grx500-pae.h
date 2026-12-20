@@ -43,6 +43,10 @@ struct grx500_pae_flow {
 	bool pppoe_en;
 	u16 pppoe_sid;
 	u8 dir;
+	/* 802.1Q tag handling on the egress port */
+	bool vlan_rem;
+	bool vlan_ins;
+	u16 vlan_id;
 };
 
 struct grx500_pae_ctx *grx500_pae_init(struct mii_bus *gswip_r);
