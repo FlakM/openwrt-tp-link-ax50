@@ -5,6 +5,7 @@
 #include <linux/errno.h>
 #include <linux/etherdevice.h>
 #include <linux/grx500-pae.h>
+#include <linux/if_vlan.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/mdio.h>
@@ -35,6 +36,22 @@
 
 #define GRX500_PCE_TBL_TFLOW		0x0f
 #define GRX500_PCE_TBL_PARSER_FLAGS	0x18
+#define GRX500_PCE_TBL_EG_VLAN		0x1e
+#define GRX500_PCE_EG_VLAN_SIZE		256
+
+#define GRX500_PCE_GCTRL_0		0x456
+#define GRX500_PCE_GCTRL_0_VLAN		BIT(14)
+
+#define GRX500_PCE_EVLANCFG(port)	(0x541 + 0x10 * (port))
+#define GRX500_PCE_EVLANCFG_EGVMD	BIT(15)
+
+#define GRX500_PAE_PORTS		16
+#define GRX500_PAE_EVLAN_PER_PORT	16
+#define GRX500_PAE_EVLAN_ACTION		BIT(0)
+#define GRX500_PAE_EVLAN_CVID_REM	BIT(2)
+#define GRX500_PAE_EVLAN_CVID_INS	BIT(3)
+#define GRX500_PAE_EVLAN_CVID_SHIFT	4
+#define GRX500_PAE_SUBIF_EVLAN_SHIFT	8
 
 #define GRX500_PCE_TBL_MASK_REG(x)	((x) == 0 ? 0x448 : (0x42d - (x)))
 #define GRX500_PCE_TBL_KEY(x)		(0x447 - (x))
@@ -106,6 +123,17 @@ struct grx500_pae_pppoe_entry {
 	u16 refcnt;
 };
 
+struct grx500_pae_evlan_entry {
+	u16 cvlan;
+	u16 refcnt;
+};
+
+struct grx500_pae_evlan_port {
+	struct grx500_pae_evlan_entry entry[GRX500_PAE_EVLAN_PER_PORT];
+	u32 saved_cfg;
+	bool enabled;
+};
+
 struct grx500_pae_sess_node {
 	bool valid;
 	bool free_flag;
@@ -121,6 +149,8 @@ struct grx500_pae_sess_node {
 	u16 dmac_idx;
 	u16 mtu_idx;
 	u16 pppoe_idx;
+	u8 evlan_port;
+	u8 evlan_idx;
 	bool has_smac;
 	bool has_dmac;
 	bool has_pppoe;
@@ -135,6 +165,7 @@ struct grx500_pae_ctx {
 	struct grx500_pae_mtu_entry mtu_tbl[GRX500_PAE_MTU_SIZE];
 	struct grx500_pae_pppoe_entry pppoe_tbl[GRX500_PAE_PPPOE_SIZE];
 	struct grx500_pae_sess_node sess[GRX500_PAE_SESSION_SIZE];
+	struct grx500_pae_evlan_port evlan[GRX500_PAE_PORTS];
 	s16 free_head;
 	s16 free_tail;
 	u16 free_count;
@@ -511,6 +542,98 @@ static void grx500_pae_pppoe_put(struct grx500_pae_ctx *ctx, u16 idx)
 	grx500_pae_rtbl_write(ctx, &prog);
 }
 
+static int grx500_pae_pce_tbl_write(struct grx500_pae_ctx *ctx, u8 table,
+				    u16 index, const u16 key[16],
+				    const u16 mask[4], const u16 val[16],
+				    bool kformat, bool valid);
+
+/* An entry without the action bit makes a VLAN-aware switch strip the tag. */
+static int grx500_pae_evlan_write(struct grx500_pae_ctx *ctx, u16 index,
+				  u16 cvlan)
+{
+	u16 val[16] = { GRX500_PAE_EVLAN_ACTION, cvlan };
+
+	return grx500_pae_pce_tbl_write(ctx, GRX500_PCE_TBL_EG_VLAN, index,
+					NULL, NULL, val, false, false);
+}
+
+/* Each egress port owns a slice of the egress VLAN treatment table, selected
+ * by bits 11:8 of the session's destination sub-interface. Entry 0 keeps the
+ * frame as it is: that is what frames without a sub-interface get.
+ */
+static int grx500_pae_evlan_get(struct grx500_pae_ctx *ctx, u8 port,
+				bool rem, bool ins, u16 vid, u8 *out_idx)
+{
+	struct grx500_pae_evlan_port *ep = &ctx->evlan[port];
+	u16 cvlan = (rem ? GRX500_PAE_EVLAN_CVID_REM : 0) |
+		    (ins ? GRX500_PAE_EVLAN_CVID_INS |
+			   (vid << GRX500_PAE_EVLAN_CVID_SHIFT) : 0);
+	int i, free_idx = -1, ret;
+
+	for (i = 1; i < GRX500_PAE_EVLAN_PER_PORT; i++) {
+		if (!ep->entry[i].refcnt) {
+			if (free_idx < 0)
+				free_idx = i;
+		} else if (ep->entry[i].cvlan == cvlan) {
+			ep->entry[i].refcnt++;
+			*out_idx = i;
+			return 0;
+		}
+	}
+	if (free_idx < 0)
+		return -ENOSPC;
+
+	ret = grx500_pae_evlan_write(ctx, port * GRX500_PAE_EVLAN_PER_PORT +
+				     free_idx, cvlan);
+	if (ret)
+		return ret;
+
+	if (!ep->enabled) {
+		ep->saved_cfg = grx500_pae_read(ctx->base,
+						GRX500_PCE_EVLANCFG(port));
+		grx500_pae_write(ctx->base, GRX500_PCE_EVLANCFG(port),
+				 GRX500_PCE_EVLANCFG_EGVMD |
+				 port * GRX500_PAE_EVLAN_PER_PORT);
+		ep->enabled = true;
+	}
+
+	ep->entry[free_idx].cvlan = cvlan;
+	ep->entry[free_idx].refcnt = 1;
+	*out_idx = free_idx;
+	return 0;
+}
+
+static void grx500_pae_evlan_put(struct grx500_pae_ctx *ctx, u8 port, u8 idx)
+{
+	struct grx500_pae_evlan_entry *e = &ctx->evlan[port].entry[idx];
+
+	if (!idx || !e->refcnt || --e->refcnt)
+		return;
+	grx500_pae_evlan_write(ctx, port * GRX500_PAE_EVLAN_PER_PORT + idx, 0);
+}
+
+/* The switch removes a tag on egress only if it is VLAN-aware, and then
+ * every frame needs an entry that says what happens to its tag.
+ */
+static int grx500_pae_evlan_init(struct grx500_pae_ctx *ctx)
+{
+	struct grx500_pae_evlan_entry *e;
+	int i, ret = 0;
+
+	mutex_lock(&ctx->lock);
+	for (i = 0; i < GRX500_PCE_EG_VLAN_SIZE && !ret; i++) {
+		e = &ctx->evlan[i / GRX500_PAE_EVLAN_PER_PORT]
+			.entry[i % GRX500_PAE_EVLAN_PER_PORT];
+		ret = grx500_pae_evlan_write(ctx, i, e->refcnt ? e->cvlan : 0);
+	}
+	if (!ret)
+		grx500_pae_write(ctx->base, GRX500_PCE_GCTRL_0,
+				 grx500_pae_read(ctx->base, GRX500_PCE_GCTRL_0) |
+				 GRX500_PCE_GCTRL_0_VLAN);
+	mutex_unlock(&ctx->lock);
+	return ret;
+}
+
 /* Session entries form per-hash search chains that start at the entry whose
  * index equals the hash. An entry that still anchors sessions of its own hash
  * stays linked (invalid in hardware, next pointer intact) after the session
@@ -628,12 +751,18 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	struct grx500_pae_tbl_prog prog = { 0 };
 	u16 src_ip_idx = 0, dst_ip_idx = 0, nat_ip_idx = 0;
 	u16 smac_idx = 0, dmac_idx = 0, mtu_idx = 0, pppoe_idx = 0;
-	u16 bucket, idx;
+	u16 dst_subif_id, bucket, idx;
+	u8 evlan_port = 0, evlan_idx = 0;
+	bool evlan = flow && (flow->vlan_rem || flow->vlan_ins);
 	s16 link_to;
 	int ret;
 
 	if (!ctx || !flow || !session_idx)
 		return -EINVAL;
+	if (evlan && (hweight16(flow->dst_port_map) != 1 ||
+		      flow->dst_subif_id || flow->vlan_id >= VLAN_VID_MASK))
+		return -EOPNOTSUPP;
+	dst_subif_id = flow->dst_subif_id;
 
 	mutex_lock(&ctx->lock);
 
@@ -668,10 +797,20 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 			goto err_dmac;
 	}
 
+	if (evlan) {
+		evlan_port = __ffs(flow->dst_port_map);
+		ret = grx500_pae_evlan_get(ctx, evlan_port, flow->vlan_rem,
+					   flow->vlan_ins, flow->vlan_id,
+					   &evlan_idx);
+		if (ret)
+			goto err_pppoe;
+		dst_subif_id = evlan_idx << GRX500_PAE_SUBIF_EVLAN_SHIFT;
+	}
+
 	bucket = grx500_pae_hash(flow);
 	ret = grx500_pae_sess_pick(ctx, bucket, &link_to);
 	if (ret < 0)
-		goto err_pppoe;
+		goto err_evlan;
 	idx = ret;
 
 	ctx->sess[idx].valid = true;
@@ -684,6 +823,8 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	ctx->sess[idx].dmac_idx = dmac_idx;
 	ctx->sess[idx].mtu_idx = mtu_idx;
 	ctx->sess[idx].pppoe_idx = pppoe_idx;
+	ctx->sess[idx].evlan_port = evlan_port;
+	ctx->sess[idx].evlan_idx = evlan_idx;
 	ctx->sess[idx].has_smac = flow->use_src_mac;
 	ctx->sess[idx].has_dmac = flow->use_dst_mac;
 	ctx->sess[idx].has_pppoe = flow->pppoe_en;
@@ -700,7 +841,7 @@ int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
 	prog.key[5] = ctx->sess[idx].hw_next;
 
 	prog.val[0] = flow->dst_port_map;
-	prog.val[1] = (flow->dst_subif_id & 0x1fff) << 3;
+	prog.val[1] = (dst_subif_id & 0x1fff) << 3;
 	prog.val[2] = nat_ip_idx & 0x7ff;
 	prog.val[3] = flow->nat_port;
 	prog.val[4] = (mtu_idx & 0x7) | ((smac_idx & 0xff) << 8);
@@ -732,6 +873,8 @@ err_sess:
 	ctx->sess[bucket].nventries--;
 	if (!ctx->sess[idx].nventries)
 		grx500_pae_sess_release(ctx, idx);
+err_evlan:
+	grx500_pae_evlan_put(ctx, evlan_port, evlan_idx);
 err_pppoe:
 	if (flow->pppoe_en)
 		grx500_pae_pppoe_put(ctx, pppoe_idx);
@@ -792,6 +935,7 @@ int grx500_pae_session_del(struct grx500_pae_ctx *ctx, u16 session_idx)
 		grx500_pae_mac_put(ctx, node->dmac_idx);
 	if (node->has_pppoe)
 		grx500_pae_pppoe_put(ctx, node->pppoe_idx);
+	grx500_pae_evlan_put(ctx, node->evlan_port, node->evlan_idx);
 
 	if (bucket != session_idx && !ctx->sess[bucket].valid &&
 	    !ctx->sess[bucket].free_flag && !ctx->sess[bucket].nventries)
@@ -943,6 +1087,10 @@ int grx500_pae_enable_pce_rules(struct grx500_pae_ctx *ctx)
 	u16 lsb_excl = GRX500_PCE_LSB_CAPWAP | GRX500_PCE_LSB_WOL;
 	int ret;
 
+	ret = grx500_pae_evlan_init(ctx);
+	if (ret)
+		return ret;
+
 	/* Rule 0: TCP unicast (IPv4 + IPv6) -> RT_EXTID_TCP */
 	ret = grx500_pae_pce_flags_write(ctx, 0, GRX500_PCE_MSB_TCP,
 					 ~(msb_excl | GRX500_PCE_MSB_TCP));
@@ -1029,6 +1177,14 @@ void grx500_pae_destroy(struct grx500_pae_ctx *ctx)
 	for (i = 0; i < GRX500_PAE_SESSION_SIZE; i++) {
 		if (ctx->sess[i].valid)
 			grx500_pae_session_del(ctx, i);
+	}
+	grx500_pae_write(ctx->base, GRX500_PCE_GCTRL_0,
+			 grx500_pae_read(ctx->base, GRX500_PCE_GCTRL_0) &
+			 ~GRX500_PCE_GCTRL_0_VLAN);
+	for (i = 0; i < GRX500_PAE_PORTS; i++) {
+		if (ctx->evlan[i].enabled)
+			grx500_pae_write(ctx->base, GRX500_PCE_EVLANCFG(i),
+					 ctx->evlan[i].saved_cfg);
 	}
 	kfree(ctx);
 }
