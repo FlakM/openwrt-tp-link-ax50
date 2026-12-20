@@ -1,0 +1,51 @@
+#!/bin/sh
+# Re-arm the one-shot U-Boot fallback once this boot is locally healthy.
+
+BOOTCMD='run oneshot; run boot_slotc'
+SETTLE=120
+DEADLINE=600
+STEP=5
+
+log() {
+	logger -t ax50-bootconfirm -p "daemon.$1" "$2"
+}
+
+healthy() {
+	local flags port
+
+	ubus -t 5 call system board >/dev/null 2>&1 || return 1
+
+	flags="$(cat /sys/class/net/br-lan/flags 2>/dev/null)" || return 1
+	[ $((flags & 1)) -eq 1 ] || return 1
+
+	port="$(uci -q get dropbear.@dropbear[0].Port)"
+	netstat -lnt 2>/dev/null | grep -q ":${port:-22} " || return 1
+}
+
+elapsed=0
+good=0
+while [ "$elapsed" -lt "$DEADLINE" ]; do
+	if healthy; then
+		good=$((good + STEP))
+	else
+		good=0
+	fi
+
+	if [ "$good" -ge "$SETTLE" ]; then
+		if fw_setenv bootcmd "$BOOTCMD" &&
+		   [ "$(fw_printenv -n bootcmd)" = "$BOOTCMD" ]; then
+			log notice "boot confirmed, bootcmd='$BOOTCMD'"
+			exit 0
+		fi
+		log err "fw_setenv failed, next boot falls back"
+		exit 1
+	fi
+
+	sleep "$STEP"
+	elapsed=$((elapsed + STEP))
+done
+
+log err "not healthy after ${DEADLINE}s, rebooting"
+reboot
+sleep 60
+reboot -f
