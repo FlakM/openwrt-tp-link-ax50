@@ -25,8 +25,35 @@ Apply with `ax50/tune.sh`, verify with `ax50/nettest.sh` from a wired client.
 | `network.globals.packet_steering` | 0 | the platform hook sets RPS itself |
 | RPS mask on eth0, wan, pppoe-wan, br-lan, lanN | `e` | CPU0 takes the single RX IRQ, CPUs 1-3 do the stack |
 | `dhcp.dnsmasq.cachesize` | 10000 | default 1000 evicts on a busy LAN |
+| DHCP option 6 | the router only | clients never wait on a dead resolver |
+| `dhcp.dnsmasq.noresolv`, `serversfile` | `/tmp/dns-upstream.conf` | upstream is chosen by `dns-failover` |
 
 RPS is set by `/usr/libexec/platform/packet-steering.sh` in the image.
+
+## DNS without a single point of failure
+
+Clients ask the router. dnsmasq forwards to AdGuard Home on 192.168.0.102.
+`/usr/sbin/dns-failover` (`ax50/dns-failover.sh`) probes AdGuard every 2 s and,
+after two misses, rewrites the servers file to 1.1.1.1 and 9.9.9.9 and sends
+dnsmasq a SIGHUP. It switches back on the first good probe; the SIGHUP also
+drops the unfiltered cache.
+
+- Measured: stopping AdGuard gave answers again after 15 s with a 5 s probe
+  interval; filtering returned 3 s after it came back.
+- Cost: AdGuard sees every query as coming from the router, so per-client
+  statistics and per-client rules are gone.
+- The servers file is written in place because dnsmasq runs in a jail that
+  bind-mounts it.
+
+## Line tests against our own server
+
+`iperf3` runs on the Hetzner box, reachable over Tailscale now and directly
+(`49.12.197.188`) once the cloud firewall rule in the blog repo's `main.tf` is
+applied. Direct is the honest test; Tailscale adds client-side crypto.
+
+    iperf3 -c hetzner-blog -R -P4    # download
+    iperf3 -c hetzner-blog -P4       # upload
+    iperf3 -c hetzner-blog -u -b 200M -R
 
 ## How to measure
 
