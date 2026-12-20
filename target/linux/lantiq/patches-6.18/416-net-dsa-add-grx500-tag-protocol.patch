@@ -1,26 +1,26 @@
 --- a/include/net/dsa.h
 +++ b/include/net/dsa.h
-@@ -55,6 +55,7 @@
- #define DSA_TAG_PROTO_LAN937X_VALUE		27
- #define DSA_TAG_PROTO_VSC73XX_8021Q_VALUE	28
- #define DSA_TAG_PROTO_BRCM_LEGACY_FCS_VALUE	29
-+#define DSA_TAG_PROTO_GRX500_VALUE		30
+@@ -60,6 +60,7 @@ struct tc_action;
+ #define DSA_TAG_PROTO_YT921X_VALUE		32
+ #define DSA_TAG_PROTO_YT922X_VALUE		33
+ #define DSA_TAG_PROTO_YT922X_4B_VALUE		34
++#define DSA_TAG_PROTO_GRX500_VALUE		35
  
  enum dsa_tag_protocol {
  	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
-@@ -86,6 +87,7 @@ enum dsa_tag_protocol {
- 	DSA_TAG_PROTO_RZN1_A5PSW	= DSA_TAG_PROTO_RZN1_A5PSW_VALUE,
- 	DSA_TAG_PROTO_LAN937X		= DSA_TAG_PROTO_LAN937X_VALUE,
- 	DSA_TAG_PROTO_VSC73XX_8021Q	= DSA_TAG_PROTO_VSC73XX_8021Q_VALUE,
+@@ -97,6 +98,7 @@ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_YT921X		= DSA_TAG_PROTO_YT921X_VALUE,
+ 	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
+ 	DSA_TAG_PROTO_YT922X_4B		= DSA_TAG_PROTO_YT922X_4B_VALUE,
 +	DSA_TAG_PROTO_GRX500		= DSA_TAG_PROTO_GRX500_VALUE,
  };
  
  struct dsa_switch;
 --- a/net/dsa/Kconfig
 +++ b/net/dsa/Kconfig
-@@ -70,6 +70,13 @@ config NET_DSA_TAG_GSWIP
- 	  Say Y or M if you want to enable support for tagging frames for the
- 	  Lantiq / Intel GSWIP switches.
+@@ -69,6 +69,13 @@ config NET_DSA_TAG_BRCM_PREPEND
+ 	  Broadcom switches which places the tag before the Ethernet header
+ 	  (prepended).
  
 +config NET_DSA_TAG_GRX500
 +	tristate "Tag driver for GRX500 GSWIP 3.0 switches"
@@ -34,7 +34,7 @@
  	help
 --- a/net/dsa/Makefile
 +++ b/net/dsa/Makefile
-@@ -24,6 +24,7 @@ obj-$(CONFIG_NET_DSA_TAG_AR9331) += tag_ar9331.o
+@@ -24,6 +24,7 @@ obj-$(CONFIG_NET_DSA_TAG_AR9331) += tag_
  obj-$(CONFIG_NET_DSA_TAG_BRCM_COMMON) += tag_brcm.o
  obj-$(CONFIG_NET_DSA_TAG_DSA_COMMON) += tag_dsa.o
  obj-$(CONFIG_NET_DSA_TAG_GSWIP) += tag_gswip.o
