@@ -25,6 +25,10 @@ zyxel,p-2812hnu-f1)
 buffalo,wbmr-300hpd)
 	ubootenv_add_mtd "u-boot-env" "0x0" "0x2000" "0x1000" "2"
 	;;
+tplink,archer-ax50-v1)
+	ubootenv_add_mtd "ubootconfigA" "0x0" "0x4000" "0x20000" "1"
+	ubootenv_add_mtd "ubootconfigB" "0x0" "0x4000" "0x20000" "1"
+	;;
 esac
 
 config_load ubootenv
