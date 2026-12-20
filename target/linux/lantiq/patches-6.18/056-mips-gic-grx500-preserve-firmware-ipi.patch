@@ -1,8 +1,6 @@
 --- a/drivers/irqchip/irq-mips-gic.c
 +++ b/drivers/irqchip/irq-mips-gic.c
-@@ -187,8 +187,24 @@
- static void gic_unmask_irq(struct irq_data *d)
- {
+@@ -273,6 +273,22 @@ static void gic_unmask_irq(struct irq_da
  	unsigned int intr = GIC_HWIRQ_TO_SHARED(d->hwirq);
  	unsigned int cpu;
  
@@ -22,19 +20,20 @@
 +		__raw_writel(BIT(13 + (intr - 163)), (void __iomem *)(0xb8d00000 + 0xF8));
 +#endif
 +
- 	write_gic_smask(intr);
- 
- 	gic_clear_pcpu_masks(intr);
-@@ -818,5 +834,12 @@
- 	/* Setup defaults */
- 	for (i = 0; i < gic_shared_intrs; i++) {
-+		/* GRX500 vendor irq-gic.c leaves these IBL/VMB channels intact.
-+		 * Hypothesis: the boot firmware still needs its edge/IPI setup
-+		 * while core1 awaits a mailbox handoff. Do not send a command.
-+		 */
-+		if (IS_ENABLED(CONFIG_SOC_GRX500) &&
-+		    (i == 20 || i == 21 || i == 85))
-+			continue;
- 		change_gic_pol(i, GIC_POL_ACTIVE_HIGH);
- 		change_gic_trig(i, GIC_TRIG_LEVEL);
- 		write_gic_rmask(i);
+ 	if (gic_irq_lock_cluster(d)) {
+ 		write_gic_redir_smask(intr);
+ 		mips_cm_unlock_other();
+@@ -1005,6 +1021,13 @@ static int __init gic_of_init(struct dev
+ 	for (cl = 0; cl < nclusters; cl++) {
+ 		if (cl == cpu_cluster(&current_cpu_data)) {
+ 			for (i = 0; i < gic_shared_intrs; i++) {
++				/* GRX500 vendor irq-gic.c leaves these IBL/VMB channels intact.
++				 * Hypothesis: the boot firmware still needs its edge/IPI setup
++				 * while core1 awaits a mailbox handoff. Do not send a command.
++				 */
++				if (IS_ENABLED(CONFIG_SOC_GRX500) &&
++				    (i == 20 || i == 21 || i == 85))
++					continue;
+ 				change_gic_pol(i, GIC_POL_ACTIVE_HIGH);
+ 				change_gic_trig(i, GIC_TRIG_LEVEL);
+ 				write_gic_rmask(i);
