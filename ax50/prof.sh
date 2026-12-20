@@ -2,11 +2,11 @@
 # Profiling on a running 6.18 router; tools live in router RAM only (/tmp/prof).
 #   prof.sh push                    copy perf, bpftool and libs (run from the OpenWrt tree that built the image)
 #   prof.sh perf <tag> <seconds>    system-wide sampled profile; prints the top symbols
-#   prof.sh bpf <prog.bpf.c> <seconds> <map>   build, attach, wait, dump <map> as JSON
+#   prof.sh bpf <prog.bpf.c> <seconds> <map>...   build, attach, wait, dump the maps as JSON lines
 # env: ROUTER_SSH
 set -eu
 R=${ROUTER_SSH:-ssh -o BatchMode=yes root@192.168.0.1}
-E='export LD_LIBRARY_PATH=/tmp/prof/usr/lib; mount -t debugfs none /sys/kernel/debug 2>/dev/null; mount -t bpf bpf /sys/fs/bpf 2>/dev/null;'
+E='export LD_LIBRARY_PATH=/tmp/prof/usr/lib; mount -t debugfs none /sys/kernel/debug 2>/dev/null; mount -t tracefs none /sys/kernel/tracing 2>/dev/null; mount -t bpf bpf /sys/fs/bpf 2>/dev/null;'
 case ${1:-} in
 push)
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -29,11 +29,11 @@ perf)
     \$P report -i $tag.data --no-children --sort symbol --stdio 2>/dev/null | grep -E '^ +[0-9.]+%' | head -25"
   ;;
 bpf)
-  src=$2 secs=$3 map=$4 obj=$(mktemp --suffix=.o)
+  src=$2 secs=$3 obj=$(mktemp --suffix=.o); shift 3
   nix shell nixpkgs#llvmPackages.clang-unwrapped -c clang -target bpfeb -O2 -g \
     -I"$(nix eval --raw nixpkgs#libbpf.outPath)/include" -I"$(nix eval --raw nixpkgs#linuxHeaders.outPath)/include" -c "$src" -o "$obj"
   $R "cat > /tmp/prof/p.o; $E B=/tmp/prof/usr/libexec/bpftool-minimal; rm -rf /sys/fs/bpf/p
-    \$B prog loadall /tmp/prof/p.o /sys/fs/bpf/p autoattach && sleep $secs && \$B -j map dump name $map; rm -rf /sys/fs/bpf/p" <"$obj"
+    \$B prog loadall /tmp/prof/p.o /sys/fs/bpf/p autoattach && sleep $secs && for m in $*; do \$B -j map dump name \$m; echo; done; rm -rf /sys/fs/bpf/p" <"$obj"
   rm -f "$obj"
   ;;
 *) sed -n '2,6p' "$0"; exit 1 ;;

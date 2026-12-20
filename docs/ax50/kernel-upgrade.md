@@ -87,6 +87,8 @@ ax50/prof.sh bpf ax50/bpf/softirq_lat.bpf.c 15 hist
 - `0xa0946790` in reports is the idle loop seen through the EVA alias; count it as idle.
 - BTF is off (no room in the kernel volume budget), so eBPF programs must use tracepoint
   layouts or raw kprobe arguments, compiled with `clang -target bpfeb`.
+- `docs/ax50/ebpf.md` lists what the kernel supports, how to write programs for it and the
+  second example, `ax50/bpf/offload_path.bpf.c`.
 - `ax50/bench.sh <label>` records throughput together with per-CPU load, softnet drops and
   datapath counters; `SW=1` adds runs with hardware and all flow offload disabled.
 
