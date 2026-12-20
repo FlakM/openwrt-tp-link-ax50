@@ -1,4 +1,4 @@
-# Explicitly unset other Lantiq SoC types — parent lantiq/config-6.12 sets SOC_XWAY=y
+# Explicitly unset other Lantiq SoC types — parent lantiq/config-6.18 sets SOC_XWAY=y
 # which wins the Kconfig choice() by default. We must explicitly unset it here.
 # CONFIG_SOC_XWAY is not set
 # CONFIG_SOC_FALCON is not set
