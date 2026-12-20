@@ -38,6 +38,7 @@
 #define GRX500_SDMA_PCTRL_FCSIGN	5
 
 #define GRX500_PCE_PCTRL		0x480
+#define GRX500_PCE_PCTRL_TVM		BIT(5)
 #define GRX500_PCE_PCTRL_1(port)	(0x481 + 10 * (port))
 #define GRX500_PCE_PCTRL_1_LRNLIM_MASK	GENMASK(7, 0)
 #define GRX500_PCE_PCTRL_3		0x483
@@ -636,6 +637,10 @@ int grx500_gswip_set_vlan_ctrl(struct mii_bus *bus, bool right, u8 port,
 		return -EINVAL;
 	base = bus->priv;
 
+	/* Unaware ports must pass 802.1Q tags through untouched. */
+	grx500_gswip_update_bits(base, GRX500_PCE_PCTRL + 10 * port,
+				 GRX500_PCE_PCTRL_TVM,
+				 vlan_aware ? 0 : GRX500_PCE_PCTRL_TVM);
 	grx500_gswip_update_bits(base, GRX500_PCE_VCTRL(port),
 				 GRX500_PCE_VCTRL_UVR |
 				 GRX500_PCE_VCTRL_VIMR |

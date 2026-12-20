@@ -120,8 +120,16 @@ static enum dsa_tag_protocol grx500_dsa_get_tag_protocol(struct dsa_switch *ds,
 
 static int grx500_dsa_setup(struct dsa_switch *ds)
 {
+	struct grx500_dsa *priv = ds->priv;
+	int p, ret;
+
 	ds->configure_vlan_while_not_filtering = true;
-	return 0;
+	for (p = 2; p <= 5; p++) {
+		ret = grx500_gswip_set_vlan_ctrl(priv->gswip[0], false, p, false);
+		if (ret)
+			return ret;
+	}
+	return grx500_gswip_set_vlan_ctrl(priv->gswip[0], false, 0, false);
 }
 
 static int grx500_dsa_port_enable(struct dsa_switch *ds, int port,
