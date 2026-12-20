@@ -1,0 +1,36 @@
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -1974,6 +1974,23 @@ config LANTIQ_WDT
+ 	help
+ 	  Hardware driver for the Lantiq SoC Watchdog Timer.
+ 
++config GRX500_WDT
++	bool "Lantiq GRX500 GIC watchdog"
++	depends on SOC_GRX500 && MIPS_GIC
++	select WATCHDOG_CORE
++	help
++	  Hardware driver for the GRX500 watchdog, built on the MIPS GIC
++	  VP-local watchdog timer of CPU0. Expiry raises an NMI which the
++	  reset control unit turns into a SoC reset.
++
++config GRX500_WDT_EARLY
++	bool "Arm the GRX500 watchdog at kernel entry"
++	depends on GRX500_WDT
++	default y
++	help
++	  Start the watchdog in the first instructions of the kernel so
++	  that a hang before the driver probes resets the SoC.
++
+ config LOONGSON1_WDT
+ 	tristate "Loongson1 SoC hardware watchdog"
+ 	depends on MACH_LOONGSON32 || COMPILE_TEST
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -178,6 +178,7 @@ obj-$(CONFIG_TXX9_WDT) += txx9wdt.o
+ obj-$(CONFIG_OCTEON_WDT) += octeon-wdt.o
+ octeon-wdt-y := octeon-wdt-main.o octeon-wdt-nmi.o
+ obj-$(CONFIG_LANTIQ_WDT) += lantiq_wdt.o
++obj-$(CONFIG_GRX500_WDT) += grx500_wdt.o
+ obj-$(CONFIG_LOONGSON1_WDT) += loongson1_wdt.o
+ obj-$(CONFIG_RALINK_WDT) += rt2880_wdt.o
+ obj-$(CONFIG_IMGPDC_WDT) += imgpdc_wdt.o

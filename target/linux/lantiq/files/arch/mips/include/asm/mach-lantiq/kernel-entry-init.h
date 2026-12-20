@@ -45,7 +45,23 @@
 	.set pop
 	.endm
 
+	/* GIC VP-local watchdog of the boot VP, NMI reset enabled in the RCU */
+	.macro grx500_wdt_early_arm
+#ifdef CONFIG_GRX500_WDT_EARLY
+	li t0, 0xb2328000
+	sw zero, 0x90(t0)
+	li t1, 0xffffffff
+	sw t1, 0x98(t0)
+	li t1, 0x23
+	sw t1, 0x90(t0)
+	li t0, 0xb6000050
+	li t1, 0xf
+	sw t1, 0(t0)
+#endif
+	.endm
+
 	.macro kernel_entry_setup
+	grx500_wdt_early_arm
 	sync
 	ehb
 	platform_eva_init

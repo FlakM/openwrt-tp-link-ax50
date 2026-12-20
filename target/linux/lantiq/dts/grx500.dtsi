@@ -25,6 +25,10 @@
 		status = "disabled";
 	};
 
+	watchdog {
+		compatible = "lantiq,grx500-gic-wdt";
+	};
+
 	aliases {
 		serial0 = &asc0;
 		serial1 = &asc1;
