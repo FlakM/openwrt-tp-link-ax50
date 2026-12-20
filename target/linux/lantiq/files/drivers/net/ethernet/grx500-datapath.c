@@ -1559,7 +1559,7 @@ static int grx500_poll(struct napi_struct *napi, int budget)
 
 static void grx500_tx_wake_timer_cb(struct timer_list *t)
 {
-	struct grx500_datapath *dp = from_timer(dp, t, tx_wake_timer);
+	struct grx500_datapath *dp = timer_container_of(dp, t, tx_wake_timer);
 
 	if (netif_queue_stopped(dp->ndev) && netif_running(dp->ndev))
 		netif_wake_queue(dp->ndev);
