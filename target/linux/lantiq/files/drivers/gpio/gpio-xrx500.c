@@ -152,7 +152,7 @@ static int xrx500_gpio_get(struct gpio_chip *gc, unsigned int offset)
 		return !!(ltq_r32(p->port + GPIO_IN) & (1U << offset));
 }
 
-static void xrx500_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
+static int xrx500_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
 {
 	struct xrx500_gpio_port *p = gpiochip_get_data(gc);
 
@@ -161,6 +161,8 @@ static void xrx500_gpio_set(struct gpio_chip *gc, unsigned int offset, int value
 	else
 		ltq_w32(1U << offset, p->port + GPIO_OUTCLR);
 	wmb();
+
+	return 0;
 }
 
 static int xrx500_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)

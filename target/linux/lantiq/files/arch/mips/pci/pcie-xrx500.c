@@ -965,7 +965,7 @@ static int grx500_pcie_init_intx(struct platform_device *pdev,
 	ltq_w32(0, lpp->app_base + PCIE_IRNEN);
 	ltq_w32(0xF << 13, lpp->app_base + PCIE_IRNCR);
 
-	lpp->intx_domain = irq_domain_add_linear(np, PCI_NUM_INTX,
+	lpp->intx_domain = irq_domain_create_linear(of_fwnode_handle(np), PCI_NUM_INTX,
 						 &grx500_intx_domain_ops, lpp);
 	if (!lpp->intx_domain) {
 		dev_err(dev, "failed to add INTx IRQ domain\n");
@@ -990,6 +990,11 @@ static int grx500_pcie_init_intx(struct platform_device *pdev,
 	}
 
 	return 0;
+}
+
+static void grx500_pcie_gpio_free(void *data)
+{
+	gpio_free((long)data);
 }
 
 static int grx500_pcie_probe(struct platform_device *pdev)
@@ -1050,7 +1055,10 @@ static int grx500_pcie_probe(struct platform_device *pdev)
 
 	lpp->reset_gpio = of_get_named_gpio(np, "reset-gpio", 0);
 	if (gpio_is_valid(lpp->reset_gpio)) {
-		ret = devm_gpio_request(dev, lpp->reset_gpio, "pcie-reset");
+		ret = gpio_request(lpp->reset_gpio, "pcie-reset");
+		if (!ret)
+			ret = devm_add_action_or_reset(dev, grx500_pcie_gpio_free,
+						       (void *)(long)lpp->reset_gpio);
 		if (ret) {
 			dev_err(dev, "failed to request reset-gpio %d: %d\n",
 				lpp->reset_gpio, ret);
