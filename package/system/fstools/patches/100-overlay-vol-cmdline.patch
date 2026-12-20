@@ -1,0 +1,110 @@
+fstools: select the overlay volume with overlay_vol=
+
+With overlay_vol=<name> on the kernel command line every lookup of the
+"rootfs_data" volume uses <name> instead, so several installed systems can
+share one UBI device without sharing an overlay.
+
+--- a/block.c
++++ b/block.c
+@@ -2145,6 +2145,34 @@ static int mount_extroot(char *cfg)
+ 	return err;
+ }
+ 
++static void overlay_volume_name(char *out, size_t len)
++{
++	char line[1024], *tok, *sptr;
++	ssize_t r;
++	int fd;
++
++	snprintf(out, len, "rootfs_data");
++
++	fd = open("/proc/cmdline", O_RDONLY);
++	if (fd < 0)
++		return;
++
++	r = read(fd, line, sizeof(line) - 1);
++	close(fd);
++	if (r <= 0)
++		return;
++
++	line[r] = 0;
++	for (tok = strtok_r(line, " \t\n", &sptr); tok;
++	     tok = strtok_r(NULL, " \t\n", &sptr)) {
++		if (strncmp(tok, "overlay_vol=", 12) || !tok[12])
++			continue;
++
++		snprintf(out, len, "%s", tok + 12);
++		return;
++	}
++}
++
+ /**
+  * Look for extroot config and mount it if present
+  *
+@@ -2155,6 +2183,7 @@ static int main_extroot(int argc, char *
+ {
+ 	struct probe_info *pr;
+ 	char blkdev_path[32] = { 0 };
++	char datavol[64], datamtd[66];
+ 	int err = -1;
+ #ifdef UBIFS_EXTROOT
+ 	libubi_t libubi;
+@@ -2185,7 +2214,9 @@ static int main_extroot(int argc, char *
+ 	 */
+ 
+ 	/* Start with looking for MTD partition */
+-	find_block_mtd("\"rootfs_data\"", blkdev_path, sizeof(blkdev_path));
++	overlay_volume_name(datavol, sizeof(datavol));
++	snprintf(datamtd, sizeof(datamtd), "\"%s\"", datavol);
++	find_block_mtd(datamtd, blkdev_path, sizeof(blkdev_path));
+ 	if (blkdev_path[0]) {
+ 		pr = find_block_info(NULL, NULL, blkdev_path);
+ 		if (pr && !strcmp(pr->type, "jffs2")) {
+@@ -2211,7 +2242,7 @@ static int main_extroot(int argc, char *
+ 	/* ... but it also could be an UBI volume */
+ 	memset(blkdev_path, 0, sizeof(blkdev_path));
+ 	libubi = libubi_open();
+-	find_block_ubi(libubi, "rootfs_data", blkdev_path, sizeof(blkdev_path));
++	find_block_ubi(libubi, datavol, blkdev_path, sizeof(blkdev_path));
+ 	libubi_close(libubi);
+ 	if (blkdev_path[0]) {
+ 		char cfg[] = "/tmp/ubifs_cfg";
+--- a/libfstools/volume.c
++++ b/libfstools/volume.c
+@@ -15,8 +15,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
+-#include "libfstools.h"
+-#include "volume.h"
++#include "common.h"
+ 
+ static LIST_HEAD(drivers);
+ 
+@@ -35,11 +34,26 @@ volume_register_driver(struct driver *d)
+ 	list_add_tail(&d->list, &drivers);
+ }
+ 
++static char *overlay_volume_name(char *name)
++{
++	static char vol[64];
++
++	if (strcmp(name, "rootfs_data"))
++		return name;
++
++	if (!get_var_from_file("/proc/cmdline", "overlay_vol", vol, sizeof(vol)) || !vol[0])
++		return name;
++
++	return vol;
++}
++
+ struct volume* volume_find(char *name)
+ {
+ 	struct volume *v;
+ 	struct driver *d;
+ 
++	name = overlay_volume_name(name);
++
+ 	list_for_each_entry(d, &drivers, list) {
+ 		if (d->find) {
+ 			v = d->find(name);

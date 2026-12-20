@@ -1,14 +1,19 @@
-# Ensure rootfs_data UBI volume exists and is formatted before 80_mount_root
+# Ensure the overlay UBI volume (rootfs_data, or overlay_vol= from the kernel
+# command line) exists and is formatted before 80_mount_root
 ensure_rootfs_data() {
-	if [ -e /dev/ubi0 ] && ! ubinfo /dev/ubi0 -N rootfs_data >/dev/null 2>&1; then
+	local vol
+	vol="$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^overlay_vol=//p')"
+	vol="${vol:-rootfs_data}"
+
+	if [ -e /dev/ubi0 ] && ! ubinfo /dev/ubi0 -N "$vol" >/dev/null 2>&1; then
 		local avail_lebs
 		avail_lebs=$(ubinfo /dev/ubi0 2>/dev/null | awk '/Amount of available logical eraseblocks:/ {print $6}')
 		if [ -n "$avail_lebs" ] && [ "$avail_lebs" -ge 40 ]; then
-			echo "preinit: creating rootfs_data UBI volume (20 MiB)..."
-			ubimkvol /dev/ubi0 -N rootfs_data -s 20MiB >/dev/null 2>&1 || true
+			echo "preinit: creating $vol UBI volume (20 MiB)..."
+			ubimkvol /dev/ubi0 -N "$vol" -s 20MiB >/dev/null 2>&1 || true
 
 			local vol_id
-			vol_id=$(ubinfo /dev/ubi0 -N rootfs_data 2>/dev/null | awk '/Volume ID:/ {print $3}')
+			vol_id=$(ubinfo /dev/ubi0 -N "$vol" 2>/dev/null | awk '/Volume ID:/ {print $3}')
 			if [ -n "$vol_id" ]; then
 				local dev_node="/dev/ubi0_${vol_id}"
 				[ -e "$dev_node" ] || mknod "$dev_node" c 251 $((vol_id + 1))
