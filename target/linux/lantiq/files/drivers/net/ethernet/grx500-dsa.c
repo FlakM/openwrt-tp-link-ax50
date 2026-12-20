@@ -137,10 +137,7 @@ static int grx500_dsa_port_enable(struct dsa_switch *ds, int port,
 		/* Switch MAC LPI is disabled; disable EEE in phylib state and
 		 * GPHY advertisement so phy_start() cannot re-advertise EEE.
 		 */
-		phy->eee_broken_modes = -1;
-		linkmode_zero(phy->advertising_eee);
-		phy->eee_cfg.eee_enabled = false;
-		phy->eee_cfg.tx_lpi_enabled = false;
+		phy_disable_eee(phy);
 		if (phy_write_mmd(phy, MDIO_MMD_AN, MDIO_AN_EEE_ADV, 0) == 0)
 			genphy_restart_aneg(phy);
 	}
@@ -166,13 +163,6 @@ static void grx500_dsa_port_disable(struct dsa_switch *ds, int port)
 				  cfg->switch_id, cfg->switch_port);
 }
 
-static struct phylink_pcs *grx500_dsa_phylink_mac_select_pcs(struct dsa_switch *ds,
-							     int port,
-							     phy_interface_t iface)
-{
-	return NULL;
-}
-
 static void grx500_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
 					struct phylink_config *config)
 {
@@ -193,15 +183,23 @@ static void grx500_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
 	}
 }
 
-static void grx500_dsa_phylink_mac_link_up(struct dsa_switch *ds, int port,
+static void grx500_dsa_phylink_mac_config(struct phylink_config *config,
+					  unsigned int mode,
+					  const struct phylink_link_state *state)
+{
+}
+
+static void grx500_dsa_phylink_mac_link_up(struct phylink_config *config,
+					   struct phy_device *phydev,
 					   unsigned int mode,
 					   phy_interface_t interface,
-					   struct phy_device *phydev,
 					   int speed, int duplex,
 					   bool tx_pause, bool rx_pause)
 {
-	struct grx500_dsa *priv = ds->priv;
+	struct dsa_port *dp = dsa_phylink_to_port(config);
+	struct grx500_dsa *priv = dp->ds->priv;
 	const struct grx500_dsa_port_cfg *cfg;
+	int port = dp->index;
 
 	if (port <= 0 || port >= GRX500_DSA_NUM_PORTS)
 		return;
@@ -212,12 +210,14 @@ static void grx500_dsa_phylink_mac_link_up(struct dsa_switch *ds, int port,
 				  speed, duplex, tx_pause || rx_pause);
 }
 
-static void grx500_dsa_phylink_mac_link_down(struct dsa_switch *ds, int port,
+static void grx500_dsa_phylink_mac_link_down(struct phylink_config *config,
 					     unsigned int mode,
 					     phy_interface_t interface)
 {
-	struct grx500_dsa *priv = ds->priv;
+	struct dsa_port *dp = dsa_phylink_to_port(config);
+	struct grx500_dsa *priv = dp->ds->priv;
 	const struct grx500_dsa_port_cfg *cfg;
+	int port = dp->index;
 
 	if (port <= 0 || port >= GRX500_DSA_NUM_PORTS)
 		return;
@@ -227,6 +227,12 @@ static void grx500_dsa_phylink_mac_link_down(struct dsa_switch *ds, int port,
 				  cfg->switch_id, cfg->switch_port,
 				  SPEED_UNKNOWN, DUPLEX_UNKNOWN, 0);
 }
+
+static const struct phylink_mac_ops grx500_dsa_phylink_mac_ops = {
+	.mac_config	= grx500_dsa_phylink_mac_config,
+	.mac_link_down	= grx500_dsa_phylink_mac_link_down,
+	.mac_link_up	= grx500_dsa_phylink_mac_link_up,
+};
 
 static int grx500_dsa_port_max_mtu(struct dsa_switch *ds, int port)
 {
@@ -613,9 +619,6 @@ static const struct dsa_switch_ops grx500_dsa_ops = {
 	.port_enable		= grx500_dsa_port_enable,
 	.port_disable		= grx500_dsa_port_disable,
 	.phylink_get_caps	= grx500_dsa_phylink_get_caps,
-	.phylink_mac_select_pcs	= grx500_dsa_phylink_mac_select_pcs,
-	.phylink_mac_link_up	= grx500_dsa_phylink_mac_link_up,
-	.phylink_mac_link_down	= grx500_dsa_phylink_mac_link_down,
 	.port_max_mtu		= grx500_dsa_port_max_mtu,
 	.port_change_mtu	= grx500_dsa_port_change_mtu,
 	.get_sset_count		= grx500_dsa_get_sset_count,
@@ -650,6 +653,7 @@ static int grx500_dsa_probe(struct platform_device *pdev)
 	priv->ds.dev = &pdev->dev;
 	priv->ds.num_ports = GRX500_DSA_NUM_PORTS;
 	priv->ds.ops = &grx500_dsa_ops;
+	priv->ds.phylink_mac_ops = &grx500_dsa_phylink_mac_ops;
 	priv->ds.priv = priv;
 
 	platform_set_drvdata(pdev, priv);
@@ -687,7 +691,7 @@ MODULE_DEVICE_TABLE(of, grx500_dsa_of_match);
 
 static struct platform_driver grx500_dsa_driver = {
 	.probe = grx500_dsa_probe,
-	.remove_new = grx500_dsa_remove,
+	.remove = grx500_dsa_remove,
 	.shutdown = grx500_dsa_shutdown,
 	.driver = {
 		.name = "grx500-dsa",
