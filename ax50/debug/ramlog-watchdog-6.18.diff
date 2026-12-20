@@ -1,0 +1,133 @@
+diff -ruN a/arch/mips/include/asm/mach-lantiq/kernel-entry-init.h b/arch/mips/include/asm/mach-lantiq/kernel-entry-init.h
+--- a/arch/mips/include/asm/mach-lantiq/kernel-entry-init.h	2026-12-20 14:17:57.212200238 +0100
++++ b/arch/mips/include/asm/mach-lantiq/kernel-entry-init.h	2026-12-20 14:17:57.214200280 +0100
+@@ -46,6 +46,19 @@
+ 	.endm
+ 
+ 	.macro kernel_entry_setup
++	/* test build: arm GIC watchdog (~105 s), clear RAM log */
++	li t0, 0xb2328000
++	sw zero, 0x90(t0)
++	li t1, 0xffffffff
++	sw t1, 0x98(t0)
++	li t1, 0x23
++	sw t1, 0x90(t0)
++	li t0, 0xb6000050
++	li t1, 0xf
++	sw t1, 0(t0)
++	li t0, 0xae800000
++	sw zero, 0(t0)
++	sw zero, 4(t0)
+ 	sync
+ 	ehb
+ 	platform_eva_init
+diff -ruN a/arch/mips/lantiq/early_printk.c b/arch/mips/lantiq/early_printk.c
+--- a/arch/mips/lantiq/early_printk.c	2026-12-20 14:17:57.209200174 +0100
++++ b/arch/mips/lantiq/early_printk.c	2026-12-20 14:17:57.211200217 +0100
+@@ -7,6 +7,9 @@
+ #include <linux/cpu.h>
+ #include <lantiq_soc.h>
+ #include <asm/setup.h>
++#include <linux/timer.h>
++#include <linux/jiffies.h>
++#include <linux/init.h>
+ 
+ #define ASC_BUF		1024
+ #define LTQ_ASC_FSTAT	((u32 *)(LTQ_EARLY_ASC + 0x0048))
+@@ -18,10 +21,96 @@
+ #define TXMASK		0x3F00
+ #define TXOFFSET	8
+ 
++#include <linux/io.h>
++#include <linux/smp.h>
++#include <linux/percpu.h>
++#include <linux/kernel_stat.h>
++#include <linux/irqnr.h>
++#include <linux/sched.h>
++static void __iomem *wdreg;
++#define WD_PET_LIMIT (INITIAL_JIFFIES + 420 * HZ)
++static void wd_pet(void)
++{
++	if (!wdreg || raw_smp_processor_id() || time_after(jiffies, WD_PET_LIMIT))
++		return;
++	__raw_writel(0, wdreg + 0x90);
++	__raw_writel(0xffffffff, wdreg + 0x98);
++	__raw_writel(0x23, wdreg + 0x90);
++}
++
++static DEFINE_PER_CPU(struct timer_list, wd_t);
++static DEFINE_PER_CPU(unsigned int, wd_n);
++static unsigned int wd_last[512];
++static void wd_tick(struct timer_list *t)
++{
++	int cpu = raw_smp_processor_id();
++	unsigned int n = this_cpu_inc_return(wd_n);
++
++	wd_pet();
++	if (time_after(jiffies, INITIAL_JIFFIES + 28 * HZ) && !(n % 30)) {
++		pr_info("hb%d n=%u irqs=%lu cur=%s\n", cpu, n,
++			kstat_cpu_irqs_sum(cpu), current->comm);
++		if (!cpu) {
++			int i;
++
++			for (i = 0; i < 512 && i < irq_get_nr_irqs(); i++) {
++				unsigned int c = kstat_irqs_cpu(i, 0);
++
++				if (c - wd_last[i] > 4000)
++					pr_info("hb0 irq %d +%u\n", i, c - wd_last[i]);
++				wd_last[i] = c;
++			}
++		}
++	}
++	if (time_before(jiffies, WD_PET_LIMIT)) {
++		t->expires = jiffies + HZ;
++		add_timer_on(t, cpu);
++	}
++}
++
++static int __init wd_start(void)
++{
++	int cpu;
++
++	wdreg = ioremap(0x12328000, 0x100);
++	pr_info("wdpet: cpu%d cfg=%08x cnt=%08x\n", raw_smp_processor_id(),
++		__raw_readl(wdreg + 0x90), __raw_readl(wdreg + 0x94));
++	for_each_online_cpu(cpu) {
++		struct timer_list *t = &per_cpu(wd_t, cpu);
++
++		timer_setup(t, wd_tick, TIMER_PINNED);
++		t->expires = jiffies + HZ;
++		add_timer_on(t, cpu);
++	}
++	return 0;
++}
++core_initcall(wd_start);
++
++#define RAMLOG ((volatile u32 *)0xae800000)
++static void ramlog_putc(char c)
++{
++	volatile u32 *h = RAMLOG;
++	u32 n;
++
++	if (h[0] != 0x524c4f47) {
++		h[0] = 0x524c4f47;
++		h[1] = 0;
++	}
++	n = h[1];
++	if (n < 0x3fff0) {
++		((volatile u8 *)h)[8 + n] = c;
++		h[1] = n + 1;
++	}
++	if (c == '\n')
++		wd_pet();
++}
++
+ void prom_putchar(char c)
+ {
+ 	unsigned long flags;
+ 
++	ramlog_putc(c);
++
+ 	local_irq_save(flags);
+ 	do { } while ((ltq_r32(LTQ_ASC_FSTAT) & TXMASK) >> TXOFFSET);
+ 	if (c == '\n')
