@@ -1,6 +1,7 @@
 --- a/arch/mips/kernel/smp-cps.c
 +++ b/arch/mips/kernel/smp-cps.c
-@@ -478,3 +478,21 @@
+@@ -703,6 +703,24 @@ static int cps_boot_secondary(int cpu, s
+ 
  	preempt_disable();
  
 +#ifdef CONFIG_SOC_GRX500
@@ -21,4 +22,6 @@
 +		return err;
 +	}
 +#endif
- 	if (!test_bit(core, core_power)) {
+ 	if (!test_bit(core, cluster_cfg->core_power)) {
+ #ifdef CONFIG_SOC_GRX500
+ 		if (core) {

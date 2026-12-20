@@ -1,6 +1,6 @@
 --- a/arch/mips/kernel/smp-cps.c
 +++ b/arch/mips/kernel/smp-cps.c
-@@ -216,6 +216,28 @@
+@@ -301,6 +301,29 @@ static void __init cps_prepare_cpus(unsi
  
  	mips_mt_set_cpuoptions();
  
@@ -9,8 +9,9 @@
 +	 * survive a DDR reset trampoline. Read configuration before any reset;
 +	 * retain the hardware-tested primary-core-only startup restriction.
 +	 */
-+	pr_info("GRX500 CPS reset-map: GCR=%px CPC=%px vector_pa=%pa reset_pc=%08x\n",
-+		mips_gcr_base, mips_cpc_base, &cps_vec_pa, core_entry_reg);
++	pr_info("GRX500 CPS reset-map: GCR=%px CPC=%px vector_pa=%pa reset_pc=%08llx\n",
++		mips_gcr_base, mips_cpc_base, &cps_vec_pa,
++		(unsigned long long)core_entry_reg);
 +	for (c = 0; c < mips_cps_numcores(0); c++) {
 +		mips_cm_lock_other(0, c, 0, CM_GCR_Cx_OTHER_BLOCK_LOCAL);
 +		pr_info("GRX500 CPS reset-map: core=%u reset_base=%08x reset_ext=%08x coherence=%08x\n",
