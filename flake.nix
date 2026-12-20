@@ -31,6 +31,8 @@
           ];
         extraOutputsToInstall = [ "dev" ];
         profile = "export hardeningDisable=all FAKEROOTDONTTRYCHOWN=1";
+        # tools/rust refuses to build when cargo would pick up a config from a parent dir
+        extraBwrapArgs = [ "--tmpfs $HOME/.cargo" ];
       };
       build = pkgs.writeShellScript "ax50-build" ''
         set -eu
