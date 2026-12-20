@@ -286,7 +286,7 @@ static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 {
 	struct wave600_radio *radio = vap->radio;
 	struct wave600_dev *wdev = radio->wdev;
-	struct cfg80211_ap_settings settings;
+	struct cfg80211_ap_settings *settings;
 	struct wave600_umi_beacon_set cfm;
 	bool is_5g = (radio->radio_idx == 1);
 	int ret;
@@ -364,10 +364,14 @@ static int wave600_cfg80211_restore_vap(struct wave600_vap *vap)
 				 radio->radio_idx, vap->vap_id, ret);
 	}
 
-	memset(&settings, 0, sizeof(settings));
-	settings.beacon_interval = vap->beacon_interval;
-	settings.dtim_period = vap->dtim_period;
-	ret = wave600_send_set_bss(vap, &settings, is_5g);
+	/* too large for the stack since 6.18 */
+	settings = kzalloc(sizeof(*settings), GFP_KERNEL);
+	if (!settings)
+		return -ENOMEM;
+	settings->beacon_interval = vap->beacon_interval;
+	settings->dtim_period = vap->dtim_period;
+	ret = wave600_send_set_bss(vap, settings, is_5g);
+	kfree(settings);
 	if (ret)
 		return ret;
 
@@ -1550,6 +1554,7 @@ static int wave600_cfg80211_set_default_mgmt_key(struct wiphy *wiphy,
 
 static int wave600_cfg80211_get_txpower(struct wiphy *wiphy,
 					struct wireless_dev *wdev,
+					int radio_idx, unsigned int link_id,
 					int *dbm)
 {
 	struct wave600_radio *radio = wave600_wiphy_to_radio(wiphy);
@@ -1564,6 +1569,7 @@ static int wave600_cfg80211_get_txpower(struct wiphy *wiphy,
 
 static int wave600_cfg80211_set_txpower(struct wiphy *wiphy,
 					struct wireless_dev *wdev,
+					int radio_idx,
 					enum nl80211_tx_power_setting type,
 					int mbm)
 {

@@ -363,7 +363,7 @@ static int wave600_ipc_process_fifo_ind(struct wave600_dev *wdev)
 						if (ndev)
 							cfg80211_rx_spurious_frame(ndev,
 										   err->entries[i].addr,
-										   GFP_ATOMIC);
+										   -1, GFP_ATOMIC);
 					}
 				}
 			}

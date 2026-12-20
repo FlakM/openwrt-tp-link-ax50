@@ -1847,9 +1847,14 @@ void wave600_dma_enable_napi(struct wave600_dev *wdev)
 {
 	struct wave600_dma *dma = &wdev->dma;
 
+	if (!dma->napi_dev)
+		dma->napi_dev = alloc_netdev_dummy(0);
+	if (!dma->napi_dev) {
+		dev_err(wdev->dev, "no memory for the NAPI netdev\n");
+		return;
+	}
 	dma->dc_rx_read = 0;
-	init_dummy_netdev(&dma->napi_dev);
-	netif_napi_add(&dma->napi_dev, &dma->napi, wave600_dma_poll);
+	netif_napi_add(dma->napi_dev, &dma->napi, wave600_dma_poll);
 	napi_enable(&dma->napi);
 	dma->napi_added = true;
 	if (wdev->dcdp_port && wdev->dcdp_port->active) {
@@ -1913,6 +1918,10 @@ void wave600_dma_cleanup(struct wave600_dev *wdev)
 		wdev->dcdp_port = NULL;
 	}
 	dma->data_path_ready = false;
+	if (dma->napi_dev) {
+		free_netdev(dma->napi_dev);
+		dma->napi_dev = NULL;
+	}
 	rx_bufs_free(dma, dma->rx_bufs, dma->rd_pool_num);
 	rx_bufs_free(dma, dma->mgmt_bufs, dma->rd_mgmt_num);
 	kfree(dma->rx_bufs);
