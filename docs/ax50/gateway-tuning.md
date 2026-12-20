@@ -1,5 +1,9 @@
 # AX50 as a PPPoE gateway: measuring and tuning
 
+> The settings are now rendered from `shared/lan.nix` in the nix_dots repo and applied with
+> `nix run .#ax50-apply` (see `docs/ax50-gateway.md` there). `ax50/tune.sh` is the older
+> hand-written equivalent and does not know about the IoT VLAN, DoH fallback or telemetry.
+
 Measured on a 1 Gbit/s down, ~220 Mbit/s up PPPoE line, wired client.
 
 ## Results
