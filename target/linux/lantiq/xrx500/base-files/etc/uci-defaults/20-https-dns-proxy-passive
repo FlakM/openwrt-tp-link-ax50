@@ -1,0 +1,8 @@
+# The DoH proxies only back the DNS failover; keep them from rewriting dnsmasq and the firewall.
+[ -f /etc/config/https-dns-proxy ] || exit 0
+uci -q batch <<UCI
+set https-dns-proxy.config.dnsmasq_config_update='-'
+set https-dns-proxy.config.force_dns='0'
+commit https-dns-proxy
+UCI
+exit 0
