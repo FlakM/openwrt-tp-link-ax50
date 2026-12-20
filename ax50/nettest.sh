@@ -12,11 +12,15 @@ done
 echo "tls ok=$ok bad=$bad"
 printf 'path mtu 1492: '; ping -4 -c2 -W2 -M do -s 1464 9.9.9.9 >/dev/null 2>&1 && echo ok || echo FAIL
 printf 'http/3: '; curl --http3-only -s -m8 -o /dev/null -w '%{http_code}\n' https://www.cloudflare.com
-tmp=$(mktemp)
-for _ in 1 2 3 4 5 6; do
-  curl -4 -s -o /dev/null -m 12 -w '%{speed_download}\n' https://fsn1-speed.hetzner.com/10GB.bin >>"$tmp" &
-done
-ping -4 -c40 -i0.25 -q 1.1.1.1 | tail -1 | sed 's/^/ping under load: /'
-wait
-awk '{s+=$1} END{printf "download, 6 streams: %.0f Mbps\n", s*8/1e6}' "$tmp"
-rm -f "$tmp"
+dl() {
+  local tmp; tmp=$(mktemp)
+  for _ in 1 2 3 4 5 6; do
+    curl -4 -s -o /dev/null -m 12 -w '%{speed_download}\n' "$2" >>"$tmp" &
+  done
+  [ -n "${3:-}" ] && ping -4 -c40 -i0.25 -q 1.1.1.1 | tail -1 | sed 's/^/ping under load: /'
+  wait
+  awk -v n="$1" '{s+=$1} END{printf "download, 6 streams, %s: %.0f Mbps\n", n, s*8/1e6}' "$tmp"
+  rm -f "$tmp"
+}
+dl hetzner https://fsn1-speed.hetzner.com/10GB.bin ping
+dl ovh https://proof.ovh.net/files/10Gb.dat
