@@ -26,3 +26,4 @@ extract_wifi_caldata() {
 }
 
 boot_hook_add preinit_mount_root extract_wifi_caldata
+boot_hook_add initramfs extract_wifi_caldata
