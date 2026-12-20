@@ -1,0 +1,69 @@
+--- a/drivers/irqchip/irq-mips-gic.c
++++ b/drivers/irqchip/irq-mips-gic.c
+@@ -541,13 +541,19 @@
+ 	struct gic_all_vpes_chip_data *cd;
+ 	int intr, cpu;
+ 
+-	if (!mips_cps_multicluster_cpus())
+-		return;
+-
+ 	intr = GIC_HWIRQ_TO_LOCAL(d->hwirq);
+ 	cd = irq_data_get_irq_chip_data(d);
+ 	cd->mask = false;
+ 
++	if (!mips_cps_multicluster_cpus()) {
++		guard(raw_spinlock_irqsave)(&gic_lock);
++		for_each_online_cpu(cpu) {
++			write_gic_vl_other(mips_cm_vp_id(cpu));
++			write_gic_vo_rmask(BIT(intr));
++		}
++		return;
++	}
++
+ 	for_each_online_cpu_gic(cpu, &gic_lock)
+ 		write_gic_vo_rmask(BIT(intr));
+ }
+@@ -557,13 +563,19 @@
+ 	struct gic_all_vpes_chip_data *cd;
+ 	int intr, cpu;
+ 
+-	if (!mips_cps_multicluster_cpus())
+-		return;
+-
+ 	intr = GIC_HWIRQ_TO_LOCAL(d->hwirq);
+ 	cd = irq_data_get_irq_chip_data(d);
+ 	cd->mask = true;
+ 
++	if (!mips_cps_multicluster_cpus()) {
++		guard(raw_spinlock_irqsave)(&gic_lock);
++		for_each_online_cpu(cpu) {
++			write_gic_vl_other(mips_cm_vp_id(cpu));
++			write_gic_vo_smask(BIT(intr));
++		}
++		return;
++	}
++
+ 	for_each_online_cpu_gic(cpu, &gic_lock)
+ 		write_gic_vo_smask(BIT(intr));
+ }
+@@ -727,11 +739,18 @@
+ 	if (!gic_local_irq_is_routable(intr))
+ 		return -EPERM;
+ 
+-	if (mips_cps_multicluster_cpus()) {
+-		for_each_online_cpu_gic(cpu, &gic_lock)
++	if (!mips_cps_multicluster_cpus()) {
++		guard(raw_spinlock_irqsave)(&gic_lock);
++		for_each_online_cpu(cpu) {
++			write_gic_vl_other(mips_cm_vp_id(cpu));
+ 			write_gic_vo_map(mips_gic_vx_map_reg(intr), map);
++		}
++		return 0;
+ 	}
+ 
++	for_each_online_cpu_gic(cpu, &gic_lock)
++		write_gic_vo_map(mips_gic_vx_map_reg(intr), map);
++
+ 	return 0;
+ }
+ 
