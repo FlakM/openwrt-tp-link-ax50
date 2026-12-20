@@ -1,6 +1,6 @@
 --- a/drivers/net/mdio/Kconfig
 +++ b/drivers/net/mdio/Kconfig
-@@ -1,3 +1,10 @@
+@@ -1,4 +1,11 @@
  # SPDX-License-Identifier: GPL-2.0-only
 +config MDIO_GRX500_GSWIP
 +	tristate "GRX500 GSWIP MDIO controller"
@@ -14,8 +14,9 @@
  #
 --- a/drivers/net/mdio/Makefile
 +++ b/drivers/net/mdio/Makefile
-@@ -1,3 +1,4 @@
+@@ -1,4 +1,5 @@
  # SPDX-License-Identifier: GPL-2.0
 +obj-$(CONFIG_MDIO_GRX500_GSWIP)		+= mdio-grx500.o
- obj-$(CONFIG_MDIO_DEVICE)		+= mdio_device.o
- obj-$(CONFIG_MDIO_DEVRES)		+= mdio_devres.o
+ # Makefile for Linux MDIO bus drivers
+ 
+ obj-$(CONFIG_ACPI_MDIO)		+= acpi_mdio.o

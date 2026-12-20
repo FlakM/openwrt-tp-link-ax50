@@ -1,6 +1,6 @@
 --- a/arch/mips/lantiq/Kconfig
 +++ b/arch/mips/lantiq/Kconfig
-@@ -45,6 +45,15 @@
+@@ -43,6 +43,15 @@ config SOC_GRX500
  
  endchoice
  
@@ -14,5 +14,5 @@
 +	  lantiq,grx500-system-timer DT node. R4K remains the early boot timer.
 +
  choice
- 	prompt "Devicetree selection"
- 	default DT_NONE
+ 	prompt "Built-in device tree"
+ 	help
