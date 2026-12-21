@@ -550,8 +550,10 @@ class RouterSSH:
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "ConnectTimeout=8",
             "-o", "LogLevel=ERROR",
-            "-o", "HostKeyAlgorithms=+ssh-rsa",
-            "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa",
+            "-o", "ServerAliveInterval=10",
+            "-o", "ServerAliveCountMax=3",
+            "-o", "HostKeyAlgorithms=ssh-rsa",
+            "-o", "PubkeyAcceptedAlgorithms=ssh-rsa",
             "-o", f"ControlPath={self.ctrl_path}",
             "-p", str(self.port),
         ]
@@ -586,21 +588,30 @@ class RouterSSH:
             "-fN",
             f"{self.user}@{self.ip}",
         ]
-        res = subprocess.run(
-            cmd,
-            stdin=subprocess.DEVNULL if self.askpass_script else None,
-            stderr=subprocess.DEVNULL if batch_mode else None,
-            env=self._ssh_env(),
-        )
+        try:
+            res = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL if self.askpass_script else None,
+                stderr=subprocess.DEVNULL if batch_mode else None,
+                env=self._ssh_env(),
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return False
         if res.returncode != 0:
             return False
         # Verify shell execution works (Stock dropbear without -L rejects shell commands)
-        test = subprocess.run(
-            ["ssh", *self.base_opts, f"{self.user}@{self.ip}", "echo AX50_OK"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            env=self._ssh_env(),
-        )
+        try:
+            test = subprocess.run(
+                ["ssh", *self.base_opts, f"{self.user}@{self.ip}", "echo AX50_OK"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                env=self._ssh_env(),
+                timeout=20,
+            )
+        except subprocess.TimeoutExpired:
+            self.close_master()
+            return False
         if b"AX50_OK" not in test.stdout:
             self.close_master()
             return False
@@ -898,7 +909,7 @@ def main() -> int:
                 print("      Connected to unlocked SSH server (root@port 22)!")
                 connected = True
 
-    if not connected and port22_open:
+    if not connected and port22_open and sys.stdin.isatty():
         print("      Trying interactive SSH login on port 22...")
         connected = ssh.try_open_master(batch_mode=False)
 

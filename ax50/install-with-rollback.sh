@@ -34,9 +34,16 @@ flasher_retry() {
 }
 restore_stock_config() {
   local orig
-  orig=$(find "$bak" -name 'tplink_config_orig_*.bin' -printf '%T@ %p\n' | sort -n | head -n1 | cut -d' ' -f2-)
+  orig=$(find "$bak" -name 'tplink_config_orig_*.bin' -printf '%T@ %p\n' | sort -n | tail -n1 | cut -d' ' -f2-)
   [ -n "$orig" ] || { log "no original stock config backup"; return 1; }
   python3 -I "$dir/restore-stock-config.py" "$ip" "$orig" "$pwfile"
+}
+cleanup_stock_unlock() {
+  restore_stock_config || { log "could not restore original stock config"; return 1; }
+  wait_for 120 stock_down || log "stock UI did not go down after restore"
+  wait_for 300 stock_ui || { log "stock UI did not return after restore"; return 1; }
+  wait_for 180 online || log "internet not back yet after stock restore"
+  log "original stock config restored (unlock removed)"
 }
 
 online || { log "no Internet, abort"; exit 1; }
@@ -46,21 +53,29 @@ case $stage in
 probe)
   flasher --saveenv-test; rc=$?
   if [ $rc = 10 ]; then
-    log "test armed, waiting for stock to come back"
-    sleep 60
-    wait_for 420 online || { log "stock did not come back online"; exit 4; }
+    log "test armed, waiting for stock to reboot"
+    wait_for 90 stock_down || log "stock UI did not go down yet"
+    wait_for 360 stock_ui && wait_for 180 online || {
+      log "stock did not come back online"; cleanup_stock_unlock; exit 4; }
     flasher_retry --saveenv-test; rc=$?
   fi
+  if [ $rc = 0 ]; then
+    log "saveenv verified; dry-running one-shot env"
+    flasher_retry --oneshot --dry-run || rc=$?
+  fi
+  cleanup_stock_unlock
   [ $rc = 0 ] || { log "saveenv test failed rc=$rc; stock keeps running"; exit 2; }
   touch "$out/saveenv-verified"
-  flasher_retry --oneshot --dry-run
   log "PROBE OK"
   ;;
 flash)
   [ -f "$out/saveenv-verified" ] || { log "run probe first"; exit 1; }
-  flasher_retry --oneshot --no-reboot || { log "flasher failed; stock keeps running"; exit 2; }
-  log "restoring original stock config (removes unlock) which reboots the router"
-  restore_stock_config || { log "config restore failed; router still on stock, env armed"; exit 6; }
+  flasher --oneshot --no-reboot || {
+    log "initial unlock/flash attempt failed; retrying via temporary telnet unlock"
+    flasher_retry --oneshot --no-reboot || { log "flasher failed; stock keeps running"; exit 2; }
+  }
+  log "restoring original stock config (removes unlock) which reboots into OpenWrt once"
+  restore_stock_config || { log "config restore failed; router still on stock, env armed"; cleanup_stock_unlock; exit 6; }
   wait_for 240 stock_down || { log "router did not reboot; still on stock, env armed"; exit 6; }
 
   log "waiting for OpenWrt SSH (one-shot boot)"
