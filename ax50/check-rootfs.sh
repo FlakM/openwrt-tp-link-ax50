@@ -7,7 +7,7 @@ sums=$(realpath "${2:-target/linux/lantiq/xrx500/base-files/usr/share/ax50/wifi-
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-${UNSQUASHFS:-unsquashfs} -n -d "$tmp/root" "$rootfs" >/dev/null
+${UNSQUASHFS:-unsquashfs} -n -d "$tmp/root" -excludes "$rootfs" dev >/dev/null
 cd "$tmp/root"
 find . -type f -exec sha256sum {} + >"$tmp/all"
 
@@ -18,6 +18,8 @@ fail() {
 }
 
 [ "$(wc -l <"$sums")" -eq 9 ] || fail "expected 9 entries in $sums"
+n=$(${UNSQUASHFS:-unsquashfs} -lls "$rootfs" dev 2>/dev/null | grep -c "^-" || true)
+[ "$n" -eq 0 ] || fail "$n regular files under /dev are not checked"
 
 while read -r hash name; do
   while read -r hit; do
