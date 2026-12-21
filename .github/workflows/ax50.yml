@@ -1,0 +1,161 @@
+name: AX50 image
+
+on:
+  push:
+    branches:
+      - ax50-main-6.18
+    tags:
+      - 'ax50-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ax50-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  OUT: bin/targets/lantiq/xrx500
+  FW_DIR: target/linux/lantiq/xrx500/base-files/lib/firmware
+  FW_SUMS: target/linux/lantiq/xrx500/base-files/usr/share/ax50/wifi-firmware.sha256
+
+jobs:
+  build:
+    name: Build image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses5-dev libssl-dev libelf-dev python3-setuptools \
+            rsync swig unzip zlib1g-dev file wget xsltproc zstd squashfs-tools
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore dl and ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            dl
+            .ccache
+          key: ax50-${{ github.sha }}
+          restore-keys: ax50-
+
+      # The Wi-Fi firmware is proprietary: CI images ship without it and
+      # ax50-wifi-firmware copies it from the stock bank on the device.
+      - name: Remove proprietary Wi-Fi firmware
+        run: cut -d' ' -f3 "$FW_SUMS" | (cd "$FW_DIR" && xargs rm -v)
+
+      - name: Configure
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          cat ax50/diffconfig > .config
+          echo CONFIG_CCACHE=y >> .config
+          make defconfig
+          for sym in TARGET_lantiq_xrx500_DEVICE_tplink_archer-ax50-v1 \
+            PACKAGE_kmod-wave600-wifi PACKAGE_squashfs-tools-unsquashfs; do
+            grep -qx "CONFIG_$sym=y" .config
+          done
+          mkdir -p .ccache
+          echo 'max_size = 2G' > .ccache/ccache.conf
+
+      - name: Download sources
+        run: make download -j8 || make download -j1 V=s
+
+      - name: Build
+        run: make -j"$(nproc)" || make -j1 V=s
+
+      - name: Save dl and ccache
+        if: ${{ !cancelled() && github.ref_type == 'branch' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            dl
+            .ccache
+          key: ax50-${{ github.sha }}
+
+      - name: Pack full image
+        run: ax50/mkfullimage.sh
+
+      - name: Check rootfs for proprietary firmware
+        run: ax50/check-rootfs.sh "$OUT/rootfsB.squashfs" "$FW_SUMS"
+
+      - name: Collect images
+        run: |
+          mkdir release
+          cp "$OUT"/openwrt-ax50-fullimage.img "$OUT"/kernelB.uImage \
+            "$OUT"/rootfsB.squashfs "$OUT"/*-squashfs-sysupgrade.bin \
+            "$OUT"/*.manifest "$OUT"/config.buildinfo "$OUT"/feeds.buildinfo \
+            "$OUT"/version.buildinfo release/
+          (cd release && sha256sum -- *) > sha256sums
+          mv sha256sums release/
+          cat release/sha256sums
+          du -sh release
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/sha256sums
+
+      - name: Add attestation bundle
+        run: cp "$BUNDLE" release/ax50.sigstore.json
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+
+      - name: Upload images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ax50-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/ax50-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release notes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/ax50-release-notes.md
+          sparse-checkout-cone-mode: false
+
+      - name: Download images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ax50-${{ github.sha }}
+          path: release
+
+      - name: Create release
+        run: |
+          sed -e "s|@TAG@|$TAG|g" -e "s|@REPO@|$GITHUB_REPOSITORY|g" \
+            .github/ax50-release-notes.md > notes.md
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --prerelease --title "$TAG" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
