@@ -1,0 +1,65 @@
+#!/bin/sh
+# Copy the Wave600 Wi-Fi firmware from the stock firmware bank into /lib/firmware.
+# The stock bank is only read. STOCK_IMAGE=<squashfs> reads a dump instead.
+
+set -eu
+
+sums=${SUMS:-/usr/share/ax50/wifi-firmware.sha256}
+dest=${DEST:-/lib/firmware}
+vol=${STOCK_VOLUME:-rootfsA}
+img=${STOCK_IMAGE:-}
+
+die() {
+	echo "ax50-wifi-firmware: $*" >&2
+	exit 1
+}
+
+verify() {
+	(cd "$1" 2>/dev/null && sha256sum -c "$sums" 2>&1)
+}
+
+[ -r "$sums" ] || die "checksum list $sums not found"
+
+if verify "$dest" >/dev/null; then
+	echo "Wi-Fi firmware already present in $dest, nothing to do"
+	exit 0
+fi
+
+tmp=$(mktemp -d /tmp/ax50-wifi-firmware.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' INT TERM
+
+if [ -z "$img" ]; then
+	dev=
+	for v in /sys/class/ubi/ubi*_*; do
+		[ -r "$v/name" ] || continue
+		[ "$(cat "$v/name")" = "$vol" ] || continue
+		dev=/dev/${v##*/}
+		break
+	done
+	[ -n "$dev" ] || die "UBI volume '$vol' not found"
+	img=$tmp/stock.squashfs
+	cat "$dev" > "$img" || die "cannot read $dev"
+fi
+
+src=$tmp/root/lib/firmware
+# shellcheck disable=SC2046
+unsquashfs -n -p 1 -da 8 -fr 8 -d "$tmp/root" "$img" \
+	$(sed 's|^[0-9a-f]*  |lib/firmware/|' "$sums") >/dev/null 2>&1 || true
+[ -d "$src" ] ||
+	die "no /lib/firmware in '$vol': the bank does not hold the stock firmware"
+
+if ! verify "$src" > "$tmp/check"; then
+	grep ': FAILED' "$tmp/check" >&2 || true
+	die "stock files are missing or differ from the expected ones, nothing installed"
+fi
+
+mkdir -p "$dest"
+while read -r _ name; do
+	cp "$src/$name" "$dest/$name.tmp"
+	mv "$dest/$name.tmp" "$dest/$name"
+done < "$sums"
+sync
+
+verify "$dest" >/dev/null || die "copy to $dest failed verification"
+echo "Wi-Fi firmware installed in $dest, reboot to load it"
