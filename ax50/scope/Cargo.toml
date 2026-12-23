@@ -1,0 +1,20 @@
+[package]
+name = "ax50-scope"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "eBPF diagnostics for the Archer AX50 router"
+
+[dependencies]
+anyhow = "1"
+aya = { version = "0.16", default-features = false }
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1
+
+[workspace]

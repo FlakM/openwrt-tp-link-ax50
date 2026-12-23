@@ -8,7 +8,8 @@ says "not tested".
 
 ```sh
 cd ~/programming/flakm/openwrt-ax50-main-6.18        # the tree that built the running image
-ax50/prof.sh push                                    # perf, bpftool and libs into router RAM (7.8 MB)
+ax50/prof.sh scope flows -s 10                       # readable output, see "ax50-scope"
+ax50/prof.sh push                                    # perf, bpftool, tcpdump, strace into router RAM (10.7 MB)
 ax50/prof.sh bpf ax50/bpf/softirq_lat.bpf.c 10 hist
 ax50/prof.sh bpf ax50/bpf/offload_path.bpf.c 20 cpu_path pae_ret pae_lat
 ```
@@ -16,6 +17,77 @@ ax50/prof.sh bpf ax50/bpf/offload_path.bpf.c 20 cpu_path pae_ret pae_lat
 `prof.sh bpf <source> <seconds> <map>...` compiles on the workstation, loads and attaches
 on the router, waits, prints each map as one JSON line and unloads. `ROUTER_SSH` overrides
 the ssh command. Nothing is written to flash; a reboot removes all of it.
+
+## ax50-scope
+
+A Rust loader (`ax50/scope`, aya, 1.2 MB, no libbpf) with the programs from `ax50/bpf` built in.
+`prof.sh scope <args>` builds it, copies it to `/tmp/prof` when it changed and runs it. Programs
+detach when it exits.
+
+| Command | Program | Shows |
+| --- | --- | --- |
+| `drops` | `drops.bpf.c` | dropped packets by reason, code location and interface, with the last flow |
+| `flows` | `flows.bpf.c` | busiest IPv4 flows on the CPU path with their conntrack offload state |
+| `dns` | `dns.bpf.c` | UDP DNS latency from clients and to upstream, slow and unanswered queries |
+| `stalls` | `stalls.bpf.c` | softirq runs over 5 ms, run time per work item |
+| `export` | `rtt.bpf.c`, `dns.bpf.c`, `drops.bpf.c`, `clients.bpf.c` | Prometheus metrics on `192.168.0.1:9101` |
+| `watch` | `drops`, `dns`, `stalls`, `offload_path.bpf.c` | events as they happen; `--syslog` ships them to odroid |
+
+- `rtt.bpf.c` times both halves of each TCP handshake at the router. It works with hardware offload
+  because the first packets of a flow always cross the CPU, and across NAT because it matches
+  sequence numbers instead of addresses. Handshakes with a retransmitted SYN give no internet sample.
+- `export` answers a scrape in 9 ms and uses 2 MB of RAM. `prof.sh install-exporter` keeps it running
+  as a service from the overlay (1.2 MB).
+- The build needs a nightly cargo with `rust-src` (MIPS musl has no prebuilt std) and the OpenWrt
+  toolchain as linker.
+- `prof.sh` generates `offsets.h` from the build tree's `vmlinux` and refuses to run when its symbol
+  addresses differ from the router's. Set `VMLINUX` for another image.
+- Tests: `cd ax50/scope && AX50_BPF_DIR=$PWD/target/bpf cargo test` after one `prof.sh scope` run.
+- Cost, measured 2026-12-22: six-stream download 904 Mbit/s with `watch` running, 789 and 893
+  without. The software path under load was not measured.
+
+### Clients and destinations (`clients.bpf.c`)
+
+`export` counts DNS queries per client for everybody. `--client-domains` adds domains and destinations for
+the addresses in `--clients` only (default: amd-pc, work, odroid). Never add a family device. Packets of
+other devices are not copied out of the kernel.
+
+| Metric | Labels |
+| --- | --- |
+| `ax50_dns_client_queries_total` | `ip` |
+| `ax50_dns_client_results_total` | `ip`, `result`: ok, nxdomain, error, unanswered (after 10 s) |
+| `ax50_dns_client_domain_queries_total` | `ip`, `domain`, `result` |
+| `ax50_client_connections_total` | `ip`, `domain`, `class`, `proto` |
+| `ax50_client_internet_rtt_seconds_sum`, `_count` | same; TCP only |
+| `ax50_client_tcp_sent_bytes_total`, `ax50_client_tcp_received_bytes_total` | same; TCP only |
+| `ax50_client_offloaded_sent_packets_total`, `ax50_client_offloaded_received_packets_total` | same |
+
+- `class` comes from the DSCP of the SYN: 10 `claude`, 12 `opencode`, 14 `agent_child`, else `none`. See
+  `agent-dscp.md`.
+- `domain` is the registrable part. It comes from the TLS server name when the ClientHello still crosses the
+  CPU, else from DNS answers. Only the last name per address is kept, so two sites behind one CDN address
+  can be mixed up. The first 200 domains get a label, the rest is `other`.
+- amd-pc asks AdGuard on odroid directly, so most of its DNS never reaches the router. Its names come from TLS.
+- DNS names are taken only from queries to a private address: AdGuard's fallback sends the whole household's
+  lookups to public resolvers from odroid's address.
+- `unnamed` has no known name; `cloudflare-warp-tunnel` is work's WARP, where the router sees only the tunnel.
+- Bytes come from TCP sequence numbers. The FIN, and packets after 30 s of silence, cross the CPU even when
+  the flow was offloaded. So bytes appear in one step at that moment: use `increase()` over an hour, not a
+  short `rate()`. More than 3 GB between two such packets is lost or counted modulo 4 GB.
+- Offloaded packets are read when the kernel polls the engine, about every 3 s; the last seconds of a flow
+  are missing. UDP has packets but no bytes. A flow offloaded before the exporter started is not counted.
+- The maps take 0.56 MB of locked memory.
+
+### Per-flow counters of the packet engine
+
+- The engine has one 32-bit counter per session. It counts packets here; the vendor driver switches it to
+  bytes with bit 11 (`RSCNTMD`) of `PCE_GCTRL_1` (0x457). Our driver leaves the bit at 0 (`gctrl1=0201`
+  in the datapath status) and reports 0 bytes, so conntrack has no bytes for offloaded flows.
+- Conntrack packet counts of offloaded flows are wrong. `grx500_pae_session_hit_stats()` tries to clear the
+  counter with `GRX500_PAE_OP_SESS_HIT`, which clears only the hit bit, so every poll adds the whole
+  count again (19.6 billion packets for one tunnel). The vendor clears it with a full session write.
+- To get bytes for every protocol: set the bit in `grx500_pae_init()`, remember the last value per session,
+  and pass the difference to `flow_stats_update()` as bytes. Needs a new driver module; not tested.
 
 ## What the kernel supports
 
@@ -49,6 +121,7 @@ On the router image: nothing. `prof.sh push` copies these from the build tree to
 
 - `bpftool-minimal` 7.8.0 with libbpf 1.8 (`CONFIG_PACKAGE_bpftool-minimal=m`): loads,
   attaches, pins, dumps maps. It has no disassembler and no skeleton generation.
+- `tcpdump-mini` and `strace` (`=m` as well). `tcpdump` does not see hardware-offloaded packets.
 - `perf` 6.18 (`CONFIG_PACKAGE_perf=m`) with `objdump` and its libraries.
 
 On the workstation: clang from nixpkgs (`clang -target bpfeb`), libbpf and kernel UAPI headers.
@@ -57,9 +130,6 @@ No cross toolchain is needed for the BPF object itself.
 Not available:
 
 - bpftrace and BCC: OpenWrt has no package, and both need LLVM on the device. Not attempted.
-- A custom libbpf loader (for ring buffers or long-running collection) would have to be
-  cross-built against `libbpf1` with the OpenWrt toolchain. Not tested; bpftool covers load,
-  attach and map dumps, and `bpftool map event_pipe` reads perf event arrays.
 
 ## Build, load, read, unload by hand
 
@@ -110,6 +180,11 @@ clang's BPF target is 64-bit. Kernel layouts are therefore written out by hand:
   ```c
   struct mips32_pt_regs { __u32 pad0[8]; __u32 regs[32]; };
   ```
+- `bpf_probe_read_kernel()` of 8 bytes or more returns `-EFAULT` when source and destination are both
+  8-byte aligned. On 32-bit EVA kernels `kernel_ld` in `asm-eva.h` expands to `user_lw`, so
+  `copy_from_kernel_nofault()` loads with `lwe`, which addresses user space. Read 4 bytes at a time
+  (`rd32`, `rd_words` in `ax50.bpf.h`). A kernel fix would need a new image.
+- Bitfields in UAPI structs (`iphdr.version`) follow the workstation's byte order; mask by hand.
 - Kernel structures: read fields with `bpf_probe_read_kernel()` at offsets taken from the
   build tree, for example
   `nix shell nixpkgs#pahole -c pahole -C sk_buff build_dir/target-*/linux-lantiq_xrx500/linux-6.18.*/vmlinux`
@@ -121,7 +196,7 @@ clang's BPF target is 64-bit. Kernel layouts are therefore written out by hand:
 - Multi-byte map keys and values are big-endian in raw bpftool output; `-j` adds a decoded
   `formatted` member when the object has BTF.
 
-## The two examples
+## The first two programs
 
 ### `softirq_lat.bpf.c`: softirq run time
 
@@ -188,10 +263,12 @@ counted in `replace_err` and `last_stage` of `/sys/devices/platform/1e700000.dat
 
 ## Limits met
 
+- logd eats the first 16 characters of a message that looks like it starts with a timestamp; write to
+  the log with `syslog()`, not raw datagrams on `/dev/log`.
 - `prof.sh bpf` failed with `failed to determine tracepoint ... perf event ID: -ENOENT`
   until tracefs was mounted; `prof.sh` now mounts it.
 - No per-program run time: `kernel.bpf_stats_enabled=1` produced no `run_time_ns` in
   bpftool. Per-event overhead was not measured.
 - No bpftrace, no CO-RE, no fentry, no uprobes (see the table for what would enable each).
-- Packet and byte counts of hardware-offloaded flows are not observable with eBPF at all;
-  the switch MAC counters (`ethtool -S <port>`) are the only source.
+- Offloaded packets themselves are not visible to eBPF. Per-flow packet counts and TCP bytes can still be
+  derived, see "Clients and destinations".
