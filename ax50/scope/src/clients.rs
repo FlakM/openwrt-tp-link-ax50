@@ -109,7 +109,8 @@ pub struct Clients {
 
 impl Clients {
     /// `named` are the clients whose destinations get names; empty for DNS totals only.
-    pub fn load(named: &[Ipv4Addr]) -> Result<Self> {
+    /// `pae_probes` also counts their offloaded packets, with kprobes that have crashed the kernel.
+    pub fn load(named: &[Ipv4Addr], pae_probes: bool) -> Result<Self> {
         let hooks = [
             Tracepoint("on_client_rx", "net", "netif_receive_skb"),
             Tracepoint("on_client_tx", "net", "net_dev_queue"),
@@ -118,7 +119,7 @@ impl Clients {
             Kprobe("on_session_stats", "grx500_pae_session_hit_stats"),
             Kprobe("on_session_stats_done", "grx500_pae_session_hit_stats"),
         ];
-        let hooks = if named.is_empty() {
+        let hooks = if named.is_empty() || !pae_probes {
             &hooks[..2]
         } else {
             &hooks[..]

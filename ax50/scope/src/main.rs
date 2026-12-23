@@ -31,7 +31,7 @@ use types::*;
 
 const USAGE: &str = "\
 ax50-scope <command> [-s seconds] [-n rows] [--slow-ms ms] [--min-drops n] [--syslog]
-           [--listen address:port] [--client-domains] [--clients address,...]
+           [--listen address:port] [--client-domains] [--clients address,...] [--pae-probes]
   drops    packets dropped by the kernel: reason, code location, last flow
   flows    busiest flows on the CPU path, with their conntrack offload state
   dns      query latency from clients and to upstream, slow and unanswered queries
@@ -40,7 +40,9 @@ ax50-scope <command> [-s seconds] [-n rows] [--slow-ms ms] [--min-drops n] [--sy
   export   Prometheus metrics over HTTP until stopped: latency of real connections, DNS, drops
            --client-domains adds domains, but only for the devices in --clients
 watch reports a kind of drop from 500 packets in 5 s (--min-drops); less is broadcast and scan noise
--s 0 runs watch until interrupted; --syslog also sends watch events to the system log";
+-s 0 runs watch until interrupted; --syslog also sends watch events to the system log
+--pae-probes adds refused sessions to watch and offloaded packets to export, by probing the
+hardware NAT driver: that has crashed the kernel after hours, so use it for minutes at most";
 
 const WATCH_PERIOD: Duration = Duration::from_secs(5);
 const MAX_LINES_PER_PERIOD: usize = 10;
@@ -58,6 +60,7 @@ struct Options {
     listen: String,
     client_domains: bool,
     clients: Vec<Ipv4Addr>,
+    pae_probes: bool,
 }
 
 impl Options {
@@ -72,6 +75,7 @@ impl Options {
             listen: "192.168.0.1:9101".into(),
             client_domains: false,
             clients: clients::DEFAULT.to_vec(),
+            pae_probes: false,
         };
         while let Some(arg) = args.next() {
             let mut number = || -> Result<u64> {
@@ -98,6 +102,7 @@ impl Options {
                         .with_context(|| format!("bad value for --clients: {list}"))?;
                 }
                 "--syslog" => options.syslog = true,
+                "--pae-probes" => options.pae_probes = true,
                 _ => bail!("unknown option {arg}\n{USAGE}"),
             }
         }
@@ -140,7 +145,7 @@ fn run() -> Result<()> {
             } else {
                 &[]
             };
-            let clients = clients::Clients::load(named)?;
+            let clients = clients::Clients::load(named, options.pae_probes)?;
             export::serve(&options.listen, load_drops()?, load_dns(&options)?, clients)
         }
         other => bail!("unknown command {other}\n{USAGE}"),
@@ -454,7 +459,10 @@ fn watch(options: &Options) -> Result<()> {
         Kprobe("on_add", "grx500_pae_session_add"),
         Kprobe("on_add_ret", "grx500_pae_session_add"),
     ];
-    let offload = probe::load(probe::OFFLOAD, None, &offload_hooks)?;
+    let offload = options
+        .pae_probes
+        .then(|| probe::load(probe::OFFLOAD, None, &offload_hooks))
+        .transpose()?;
     let mut seen_drops: HashMap<DropKey, u64> = HashMap::new();
     let mut seen_returns: HashMap<i32, u64> = HashMap::new();
     let mut last_unanswered = monotonic_ns();
@@ -464,7 +472,11 @@ fn watch(options: &Options) -> Result<()> {
     while !STOP.load(Ordering::Relaxed) && end.is_none_or(|end| Instant::now() < end) {
         wait(WATCH_PERIOD);
         let mut lines = Vec::new();
-        for (ret, count) in probe::entries::<i32, u64>(&offload, "pae_ret")? {
+        let returns = match &offload {
+            Some(offload) => probe::entries::<i32, u64>(offload, "pae_ret")?,
+            None => Vec::new(),
+        };
+        for (ret, count) in returns {
             let new = count.saturating_sub(seen_returns.insert(ret, count).unwrap_or(0));
             if ret != 0 && new > 0 {
                 lines.push(format!("offload: {new} sessions refused, error {ret}"));
