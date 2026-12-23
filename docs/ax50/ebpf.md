@@ -42,7 +42,7 @@ detach when it exits.
   toolchain as linker.
 - `prof.sh` generates `offsets.h` from the build tree's `vmlinux` and refuses to run when its symbol
   addresses differ from the router's. Set `VMLINUX` for another image.
-- Tests: `cd ax50/scope && AX50_BPF_DIR=$PWD/target/bpf cargo test` after one `prof.sh scope` run.
+- Tests: `cd ax50/scope && AX50_KERNEL_SYMS= AX50_BPF_DIR=$PWD/target/bpf cargo test` after one `prof.sh scope` run.
 - Cost, measured 2026-12-22: six-stream download 904 Mbit/s with `watch` running, 789 and 893
   without. The software path under load was not measured.
 
