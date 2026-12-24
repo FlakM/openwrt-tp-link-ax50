@@ -74,7 +74,7 @@ other devices are not copied out of the kernel.
 - Bytes come from TCP sequence numbers. The FIN, and packets after 30 s of silence, cross the CPU even when
   the flow was offloaded. So bytes appear in one step at that moment: use `increase()` over an hour, not a
   short `rate()`. More than 3 GB between two such packets is lost or counted modulo 4 GB.
-- Offloaded packets need `--pae-probes` and stay 0 without it (see "Cost and safety"). They are read when the kernel polls the engine, about every 3 s; the last seconds of a flow
+- Offloaded packets come from the NAT driver's tracepoints (`grx500_pae/*`, images from 2026-12-24) and stay 0 on older images. They are read when the kernel polls the engine, about every 3 s; the last seconds of a flow
   are missing. UDP has packets but no bytes. A flow offloaded before the exporter started is not counted.
 - The maps take 0.56 MB of locked memory.
 
@@ -218,7 +218,7 @@ path is busy with something the switch did not take.
 - `cpu_path` (tracepoint `net/netif_receive_skb`): packets and bytes per device and CPU.
   This is the software path only; compare with `ethtool -S wan` for the total. A flow that
   should be offloaded but shows up here in volume was refused by the PAE.
-- `pae_ret` (kretprobe `grx500_pae_session_add`): return codes, 0 means bound in hardware.
+- `pae_ret` (tracepoint `grx500_pae/grx500_pae_session_add`): return codes, 0 means bound in hardware.
 - `pae_lat`: log2(usec) histogram of the time one session add takes.
 
 Twenty seconds with some new connections:
@@ -260,8 +260,8 @@ counted in `replace_err` and `last_stage` of `/sys/devices/platform/1e700000.dat
 - Never leave a kprobe attached. The probes on `grx500_pae_session_add` and
   `grx500_pae_session_hit_stats` crashed the kernel four times in 14 hours (2026-12-22/23,
   `Break instruction in kernel code` in the `nf_ft_offload_add` worker, `epc` in the probe's
-  instruction slot), each a reboot. `ax50-scope` attaches them only with `--pae-probes`; the
-  exporter service runs without, on tracepoints alone.
+  instruction slot), each a reboot. `ax50-scope` uses tracepoints only; the NAT driver has its own
+  (`include/trace/events/grx500_pae.h`).
 - Do not attach XDP or tcx programs to `eth0`, `wan` or `lan*` on the production router
   without a serial console: `eth0` carries the switch tag, and a program that drops or
   rewrites frames cuts off SSH. Test on `lo` or a spare port.

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use aya::{
     Ebpf, EbpfLoader, Pod, include_bytes_aligned,
     maps::{HashMap, MapData, Queue},
-    programs::{KProbe, Program, TracePoint},
+    programs::{Program, TracePoint},
 };
 
 pub static DROPS: &[u8] = include_bytes_aligned!(concat!(env!("AX50_BPF_DIR"), "/drops.o"));
@@ -18,8 +18,6 @@ pub static OFFLOAD: &[u8] =
 
 pub enum Hook {
     Tracepoint(&'static str, &'static str, &'static str),
-    /// Entry or return probe, decided by the section the program is in.
-    Kprobe(&'static str, &'static str),
 }
 
 pub fn load(object: &[u8], slow_ns: Option<u64>, hooks: &[Hook]) -> Result<Ebpf> {
@@ -29,7 +27,7 @@ pub fn load(object: &[u8], slow_ns: Option<u64>, hooks: &[Hook]) -> Result<Ebpf>
     }
     let mut bpf = loader.load(object).context("loading the eBPF object")?;
     for hook in hooks {
-        let (Hook::Tracepoint(name, ..) | Hook::Kprobe(name, _)) = hook;
+        let Hook::Tracepoint(name, ..) = hook;
         let program = bpf
             .program_mut(name)
             .with_context(|| format!("no program {name}"))?;
@@ -45,13 +43,13 @@ fn attach(program: &mut Program, hook: &Hook) -> Result<()> {
             program.load()?;
             program.attach(group, event)?;
         }
-        Hook::Kprobe(_, function) => {
-            let program: &mut KProbe = program.try_into()?;
-            program.load()?;
-            program.attach(function, 0)?;
-        }
     }
     Ok(())
+}
+
+/// Whether the running NAT driver has tracepoints; images before 2026-12-24 do not.
+pub fn pae_tracepoints() -> bool {
+    std::path::Path::new("/sys/kernel/tracing/events/grx500_pae").exists()
 }
 
 pub fn entries<K: Pod, V: Pod>(bpf: &Ebpf, name: &str) -> Result<Vec<(K, V)>> {

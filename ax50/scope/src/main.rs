@@ -26,12 +26,12 @@ use aya::{
 };
 
 use names::Names;
-use probe::Hook::{Kprobe, Tracepoint};
+use probe::Hook::Tracepoint;
 use types::*;
 
 const USAGE: &str = "\
 ax50-scope <command> [-s seconds] [-n rows] [--slow-ms ms] [--min-drops n] [--syslog]
-           [--listen address:port] [--client-domains] [--clients address,...] [--pae-probes]
+           [--listen address:port] [--client-domains] [--clients address,...]
   drops    packets dropped by the kernel: reason, code location, last flow
   flows    busiest flows on the CPU path, with their conntrack offload state
   dns      query latency from clients and to upstream, slow and unanswered queries
@@ -41,8 +41,7 @@ ax50-scope <command> [-s seconds] [-n rows] [--slow-ms ms] [--min-drops n] [--sy
            --client-domains adds domains, but only for the devices in --clients
 watch reports a kind of drop from 500 packets in 5 s (--min-drops); less is broadcast and scan noise
 -s 0 runs watch until interrupted; --syslog also sends watch events to the system log
---pae-probes adds refused sessions to watch and offloaded packets to export, by probing the
-hardware NAT driver: that has crashed the kernel after hours, so use it for minutes at most";
+refused sessions and offloaded packets need the NAT driver's tracepoints (images from 2026-12-24)";
 
 const WATCH_PERIOD: Duration = Duration::from_secs(5);
 const MAX_LINES_PER_PERIOD: usize = 10;
@@ -60,7 +59,6 @@ struct Options {
     listen: String,
     client_domains: bool,
     clients: Vec<Ipv4Addr>,
-    pae_probes: bool,
 }
 
 impl Options {
@@ -75,7 +73,6 @@ impl Options {
             listen: "192.168.0.1:9101".into(),
             client_domains: false,
             clients: clients::DEFAULT.to_vec(),
-            pae_probes: false,
         };
         while let Some(arg) = args.next() {
             let mut number = || -> Result<u64> {
@@ -102,7 +99,6 @@ impl Options {
                         .with_context(|| format!("bad value for --clients: {list}"))?;
                 }
                 "--syslog" => options.syslog = true,
-                "--pae-probes" => options.pae_probes = true,
                 _ => bail!("unknown option {arg}\n{USAGE}"),
             }
         }
@@ -145,7 +141,7 @@ fn run() -> Result<()> {
             } else {
                 &[]
             };
-            let clients = clients::Clients::load(named, options.pae_probes)?;
+            let clients = clients::Clients::load(named)?;
             export::serve(&options.listen, load_drops()?, load_dns(&options)?, clients)
         }
         other => bail!("unknown command {other}\n{USAGE}"),
@@ -455,12 +451,8 @@ fn watch(options: &Options) -> Result<()> {
     let drops = load_drops()?;
     let mut dns = load_dns(options)?;
     let mut stalls = load_stalls(options)?;
-    let offload_hooks = [
-        Kprobe("on_add", "grx500_pae_session_add"),
-        Kprobe("on_add_ret", "grx500_pae_session_add"),
-    ];
-    let offload = options
-        .pae_probes
+    let offload_hooks = [Tracepoint("on_add", "grx500_pae", "grx500_pae_session_add")];
+    let offload = probe::pae_tracepoints()
         .then(|| probe::load(probe::OFFLOAD, None, &offload_hooks))
         .transpose()?;
     let mut seen_drops: HashMap<DropKey, u64> = HashMap::new();

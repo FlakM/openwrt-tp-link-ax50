@@ -14,9 +14,11 @@ struct netif_rx_ctx {
 	__u32 name_loc;
 };
 
-struct mips32_pt_regs {
-	__u32 pad0[8];
-	__u32 regs[32];
+/* The driver's tracepoint (include/trace/events/grx500_pae.h). */
+struct pae_add_ctx {
+	__u64 common;
+	__s32 ret;
+	__u32 us;
 };
 
 struct count {
@@ -30,13 +32,6 @@ struct {
 	__type(key, char[16]);
 	__type(value, struct count);
 } cpu_path SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 64);
-	__type(key, __u32);
-	__type(value, __u64);
-} start SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -81,28 +76,13 @@ int on_rx(struct netif_rx_ctx *ctx)
 	return 0;
 }
 
-SEC("kprobe/grx500_pae_session_add")
-int on_add(void *ctx)
+SEC("tracepoint/grx500_pae/grx500_pae_session_add")
+int on_add(struct pae_add_ctx *ctx)
 {
-	__u32 tid = bpf_get_current_pid_tgid();
-	__u64 now = bpf_ktime_get_ns();
-
-	bpf_map_update_elem(&start, &tid, &now, BPF_ANY);
-	return 0;
-}
-
-SEC("kretprobe/grx500_pae_session_add")
-int on_add_ret(struct mips32_pt_regs *ctx)
-{
-	__u32 tid = bpf_get_current_pid_tgid(), bucket = 0;
-	__s32 ret = ctx->regs[2];
-	__u64 *ts = bpf_map_lookup_elem(&start, &tid), us;
+	__u32 bucket = 0, us = ctx->us;
+	__s32 ret = ctx->ret;
 
 	bump(&pae_ret, &ret);
-	if (!ts)
-		return 0;
-	us = (bpf_ktime_get_ns() - *ts) / 1000;
-	bpf_map_delete_elem(&start, &tid);
 	for (int i = 0; i < 31 && us > 1; i++, us >>= 1)
 		bucket++;
 	bump(&pae_lat, &bucket);

@@ -14,10 +14,7 @@ use aya::Ebpf;
 use crate::{
     export::header,
     monotonic_ns, names,
-    probe::{
-        self,
-        Hook::{Kprobe, Tracepoint},
-    },
+    probe::{self, Hook::Tracepoint},
     types::*,
 };
 
@@ -109,17 +106,15 @@ pub struct Clients {
 
 impl Clients {
     /// `named` are the clients whose destinations get names; empty for DNS totals only.
-    /// `pae_probes` also counts their offloaded packets, with kprobes that have crashed the kernel.
-    pub fn load(named: &[Ipv4Addr], pae_probes: bool) -> Result<Self> {
+    /// Their offloaded packets are counted when the NAT driver has tracepoints.
+    pub fn load(named: &[Ipv4Addr]) -> Result<Self> {
         let hooks = [
             Tracepoint("on_client_rx", "net", "netif_receive_skb"),
             Tracepoint("on_client_tx", "net", "net_dev_queue"),
-            Kprobe("on_session_add", "grx500_pae_session_add"),
-            Kprobe("on_session_added", "grx500_pae_session_add"),
-            Kprobe("on_session_stats", "grx500_pae_session_hit_stats"),
-            Kprobe("on_session_stats_done", "grx500_pae_session_hit_stats"),
+            Tracepoint("on_session_added", "grx500_pae", "grx500_pae_session_add"),
+            Tracepoint("on_session_stats", "grx500_pae", "grx500_pae_session_stats"),
         ];
-        let hooks = if named.is_empty() || !pae_probes {
+        let hooks = if named.is_empty() || !probe::pae_tracepoints() {
             &hooks[..2]
         } else {
             &hooks[..]

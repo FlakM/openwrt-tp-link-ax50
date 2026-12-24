@@ -8,12 +8,16 @@
 #include <linux/if_vlan.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
 #include <linux/mdio.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/phy.h>
 #include <linux/slab.h>
+
+#define CREATE_TRACE_POINTS
+#include <trace/events/grx500_pae.h>
 
 #define GRX500_PAE_SESSION_SIZE		4096
 #define GRX500_PAE_IP_SIZE		2048
@@ -744,9 +748,9 @@ static int grx500_pae_sess_pick(struct grx500_pae_ctx *ctx, u16 bucket,
 	return idx;
 }
 
-int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
-			   const struct grx500_pae_flow *flow,
-			   u16 *session_idx)
+static int __grx500_pae_session_add(struct grx500_pae_ctx *ctx,
+				    const struct grx500_pae_flow *flow,
+				    u16 *session_idx)
 {
 	struct grx500_pae_tbl_prog prog = { 0 };
 	u16 src_ip_idx = 0, dst_ip_idx = 0, nat_ip_idx = 0;
@@ -896,6 +900,20 @@ err_unlock:
 	mutex_unlock(&ctx->lock);
 	return ret;
 }
+
+int grx500_pae_session_add(struct grx500_pae_ctx *ctx,
+			   const struct grx500_pae_flow *flow,
+			   u16 *session_idx)
+{
+	bool traced = trace_grx500_pae_session_add_enabled();
+	ktime_t start = traced ? ktime_get() : 0;
+	int ret = __grx500_pae_session_add(ctx, flow, session_idx);
+
+	if (traced && flow && session_idx)
+		trace_grx500_pae_session_add(flow, ret ? 0 : *session_idx, ret,
+					     ktime_us_delta(ktime_get(), start));
+	return ret;
+}
 EXPORT_SYMBOL_GPL(grx500_pae_session_add);
 
 int grx500_pae_session_del(struct grx500_pae_ctx *ctx, u16 session_idx)
@@ -951,6 +969,8 @@ int grx500_pae_session_hit_stats(struct grx500_pae_ctx *ctx, u16 session_idx,
 				 bool clear, bool *hit, u32 *packets)
 {
 	struct grx500_pae_tbl_prog prog = { 0 };
+	bool was_hit;
+	u32 count;
 	int ret;
 
 	if (!ctx || session_idx >= GRX500_PAE_SESSION_SIZE)
@@ -969,10 +989,13 @@ int grx500_pae_session_hit_stats(struct grx500_pae_ctx *ctx, u16 session_idx,
 	if (ret)
 		goto out;
 
+	was_hit = prog.val[12] & BIT(15);
+	count = prog.val[10] | ((u32)prog.val[11] << 16);
 	if (hit)
-		*hit = !!(prog.val[12] & BIT(15));
+		*hit = was_hit;
 	if (packets)
-		*packets = prog.val[10] | ((u32)prog.val[11] << 16);
+		*packets = count;
+	trace_grx500_pae_session_stats(session_idx, count, was_hit);
 
 	if (clear && (prog.val[12] & BIT(15))) {
 		prog.val[12] &= ~BIT(15);

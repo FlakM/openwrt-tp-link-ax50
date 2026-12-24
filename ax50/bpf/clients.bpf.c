@@ -81,16 +81,6 @@ struct session {
 	__u32 packets;
 };
 
-struct pae_call {
-	__u32 a;
-	__u32 b;
-};
-
-struct mips32_pt_regs {
-	__u32 pad0[8];
-	__u32 regs[32];
-};
-
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16);
@@ -132,13 +122,6 @@ struct {
 	__type(key, __u32);
 	__type(value, struct session);
 } sessions SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 32);
-	__type(key, __u32);
-	__type(value, struct pae_call);
-} pae_calls SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_QUEUE);
@@ -382,59 +365,51 @@ int on_client_tx(struct net_dev_ctx *ctx)
 	return 0;
 }
 
-static __always_inline void remember(__u32 a, __u32 b)
+/* The driver's tracepoints (include/trace/events/grx500_pae.h): after the 8-byte common header. */
+struct pae_add_ctx {
+	__u64 common;
+	__s32 ret;
+	__u32 us;
+	__u32 src_ip;
+	__u32 dst_ip;
+	__u32 nat_ip;
+	__u16 src_port;
+	__u16 dst_port;
+	__u16 nat_port;
+	__u16 idx;
+	__u8 ext_id;
+	__u8 dir;
+	__u8 is_ipv6;
+};
+
+struct pae_stats_ctx {
+	__u64 common;
+	__u32 packets;
+	__u16 idx;
+	__u8 hit;
+};
+
+SEC("tracepoint/grx500_pae/grx500_pae_session_add")
+int on_session_added(struct pae_add_ctx *ctx)
 {
-	__u32 tid = bpf_get_current_pid_tgid();
-	struct pae_call call = { a, b };
-
-	bpf_map_update_elem(&pae_calls, &tid, &call, BPF_ANY);
-}
-
-static __always_inline int recall(struct pae_call *call)
-{
-	__u32 tid = bpf_get_current_pid_tgid();
-	struct pae_call *saved = bpf_map_lookup_elem(&pae_calls, &tid);
-
-	if (!saved)
-		return 0;
-	*call = *saved;
-	bpf_map_delete_elem(&pae_calls, &tid);
-	return 1;
-}
-
-SEC("kprobe/grx500_pae_session_add")
-int on_session_add(struct mips32_pt_regs *ctx)
-{
-	remember(ctx->regs[5], ctx->regs[6]);
-	return 0;
-}
-
-/* struct grx500_pae_flow: src_ip 4, dst_ip 20, src_port 36, dst_port 38, ext_id 40, nat_ip 48, nat_port 64, dir 92 */
-SEC("kretprobe/grx500_pae_session_add")
-int on_session_added(struct mips32_pt_regs *ctx)
-{
-	struct pae_call call;
 	struct session s = {};
 	struct conn unknown = {};
-	__u32 flow, idx, ext;
+	__u32 idx = ctx->idx;
 
-	if (!recall(&call) || ctx->regs[2])
+	if (ctx->ret || ctx->is_ipv6)
 		return 0;
-	flow = call.a;
-	idx = rd16(call.b);
-	ext = rd32(flow + 40) >> 24;
-	s.flow.proto = ext == 100 ? IPPROTO_UDP : IPPROTO_TCP;
-	s.down = !(rd32(flow + 92) >> 24);
+	s.flow.proto = ctx->ext_id == 100 ? IPPROTO_UDP : IPPROTO_TCP;
+	s.down = !ctx->dir;
 	if (s.down) {
-		s.flow.saddr = rd32(flow + 48);
-		s.flow.sport = rd16(flow + 64);
-		s.flow.daddr = rd32(flow + 4);
-		s.flow.dport = rd16(flow + 36);
+		s.flow.saddr = ctx->nat_ip;
+		s.flow.sport = ctx->nat_port;
+		s.flow.daddr = ctx->src_ip;
+		s.flow.dport = ctx->src_port;
 	} else {
-		s.flow.saddr = rd32(flow + 4);
-		s.flow.sport = rd16(flow + 36);
-		s.flow.daddr = rd32(flow + 20);
-		s.flow.dport = rd16(flow + 38);
+		s.flow.saddr = ctx->src_ip;
+		s.flow.sport = ctx->src_port;
+		s.flow.daddr = ctx->dst_ip;
+		s.flow.dport = ctx->dst_port;
 	}
 	if (is_private(s.flow.daddr) || !bpf_map_lookup_elem(&allowed, &s.flow.saddr)) {
 		bpf_map_delete_elem(&sessions, &idx);
@@ -446,30 +421,18 @@ int on_session_added(struct mips32_pt_regs *ctx)
 	return 0;
 }
 
-SEC("kprobe/grx500_pae_session_hit_stats")
-int on_session_stats(struct mips32_pt_regs *ctx)
-{
-	/* the fifth argument is on the stack */
-	remember(ctx->regs[5] & 0xffff, rd32(ctx->regs[29] + 16));
-	return 0;
-}
-
 /* The engine counts packets since the session was added; the driver's attempt to clear it has no effect. */
-SEC("kretprobe/grx500_pae_session_hit_stats")
-int on_session_stats_done(struct mips32_pt_regs *ctx)
+SEC("tracepoint/grx500_pae/grx500_pae_session_stats")
+int on_session_stats(struct pae_stats_ctx *ctx)
 {
-	struct pae_call call;
+	__u32 idx = ctx->idx, now = ctx->packets, new;
 	struct session *s;
 	struct conn *c;
 	struct dest *d;
-	__u32 now, new;
 
-	if (!recall(&call) || ctx->regs[2] || !call.b)
-		return 0;
-	s = bpf_map_lookup_elem(&sessions, &call.a);
+	s = bpf_map_lookup_elem(&sessions, &idx);
 	if (!s)
 		return 0;
-	now = rd32(call.b);
 	new = now >= s->packets ? now - s->packets : now;
 	s->packets = now;
 	c = bpf_map_lookup_elem(&conns, &s->flow);
