@@ -254,6 +254,9 @@ counted in `replace_err` and `last_stage` of `/sys/devices/platform/1e700000.dat
   The tracepoint versions used in the examples are fine at normal rates.
 - kretprobes replace the return address and need a free instance per concurrent call;
   keep them off hot functions.
+- A tool that crashes the kernel after `ax50-bootconfirm`'s two minutes would loop for ever.
+  `ax50-crashguard` counts boots since the last clean shutdown in `/etc/ax50-unclean-boots`; on the
+  third the exporter does not start and syslog says so. A clean reboot resets the count.
 - Never leave a kprobe attached. The probes on `grx500_pae_session_add` and
   `grx500_pae_session_hit_stats` crashed the kernel four times in 14 hours (2026-12-22/23,
   `Break instruction in kernel code` in the `nf_ft_offload_add` worker, `epc` in the probe's

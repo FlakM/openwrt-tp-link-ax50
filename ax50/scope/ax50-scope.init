@@ -4,6 +4,8 @@ START=95
 USE_PROCD=1
 
 start_service() {
+	# ax50-crashguard: the third boot in a row without a clean shutdown runs without optional tools
+	[ "$(cat /etc/ax50-unclean-boots 2>/dev/null || echo 0)" -lt 3 ] || return 0
 	grep -q ' /sys/kernel/tracing ' /proc/mounts || mount -t tracefs none /sys/kernel/tracing
 	procd_open_instance
 	procd_set_param command /usr/sbin/ax50-scope export --client-domains

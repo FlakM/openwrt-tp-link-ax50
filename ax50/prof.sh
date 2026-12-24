@@ -87,6 +87,9 @@ scope)
   ;;
 install-exporter)
   build_scope
+  guard=target/linux/lantiq/xrx500/base-files/etc/init.d/ax50-crashguard
+  $R 'cat > /etc/init.d/ax50-crashguard && chmod +x /etc/init.d/ax50-crashguard && /etc/init.d/ax50-crashguard enable &&
+    { [ -s /etc/ax50-unclean-boots ] || echo 1 > /etc/ax50-unclean-boots; }' <$guard
   $R 'cat > /usr/sbin/ax50-scope.new && chmod +x /usr/sbin/ax50-scope.new && mv /usr/sbin/ax50-scope.new /usr/sbin/ax50-scope' <"$bin"
   $R 'cat > /etc/init.d/ax50-scope && chmod +x /etc/init.d/ax50-scope && /etc/init.d/ax50-scope enable && /etc/init.d/ax50-scope restart' <ax50/scope/ax50-scope.init
   ;;
