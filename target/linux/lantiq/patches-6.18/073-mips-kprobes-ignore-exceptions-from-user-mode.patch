@@ -1,0 +1,53 @@
+From 56e88b666c995a2175aaa78e33a297354dcb6ae8 Mon Sep 17 00:00:00 2001
+Date: Thu, 24 Dec 2026 12:10:29 +0100
+Subject: [PATCH] MIPS: kprobes: Ignore exceptions from user mode
+
+do_bp() sends DIE_BREAK and DIE_SSTEPBP for every break instruction
+with the code of a kprobe, and do_page_fault() sends DIE_PAGE_FAULT for
+every page fault, wherever they come from. The kprobe notifier does not
+check the mode either.
+
+For "break 515" executed by a user program, kprobe_handler() looks up
+the user epc in the kprobe table and then reads the instruction with a
+plain kernel load:
+
+  addr = (kprobe_opcode_t *) regs->cp0_epc;
+  ...
+  p = get_kprobe(addr);
+  if (!p) {
+          if (addr->word != breakpoint_insn.word) {
+
+The page may be gone by then, and the load has no exception fixup. With
+EVA, user and kernel addresses overlap: the load reads kernel memory,
+and get_kprobe() finds a registered probe when the program executes the
+break at an address where a kprobe sits in the kernel. The probe
+handlers then run on the user registers, and the program is resumed at
+the address of the slot with IE cleared in its Status and with
+current_kprobe and the preempt count left as they were for the single
+step.
+
+Kprobes are never placed in user space, so return early for exceptions
+from user mode, as x86 does.
+
+Found by code inspection, not reproduced.
+
+Fixes: c1bf207d6ee1 ("MIPS: kprobe: Add support.")
+Cc: stable@vger.kernel.org
+---
+ arch/mips/kernel/kprobes.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/mips/kernel/kprobes.c b/arch/mips/kernel/kprobes.c
+index 5fddc49..e0718f5 100644
+--- a/arch/mips/kernel/kprobes.c
++++ b/arch/mips/kernel/kprobes.c
+@@ -452,6 +452,9 @@ int kprobe_exceptions_notify(struct notifier_block *self,
+ 	struct die_args *args = (struct die_args *)data;
+ 	int ret = NOTIFY_DONE;
+ 
++	if (args->regs && user_mode(args->regs))
++		return ret;
++
+ 	switch (val) {
+ 	case DIE_BREAK:
+ 		if (kprobe_handler(args->regs))

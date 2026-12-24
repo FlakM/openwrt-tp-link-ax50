@@ -1,0 +1,86 @@
+From 9583ac34ae38fda9ecf573d6c12eb2b5569d97ac Mon Sep 17 00:00:00 2001
+Date: Thu, 24 Dec 2026 12:10:31 +0100
+Subject: [PATCH] MIPS: kprobes: Fix the handling of a fault in the single step
+
+When the instruction that is single-stepped out of line faults,
+kprobe_fault_handler() ends the probe hit and lets do_page_fault()
+carry on. It has three problems:
+
+- It calls resume_execution(), which sets epc to the instruction after
+  the probed one, as if the single step had completed. The fault is
+  then handled for the wrong instruction: the exception table has no
+  entry for that address, so a probed load or store that is meant to
+  fault, as in the user access functions, oopses instead of running its
+  fixup:
+
+    CPU 0 Unable to handle kernel paging request at virtual address
+    00000010, epc == 804f24ac, ra == 80a4c924
+    epc   : 804f24ac kpt_load+0x4/0xc
+
+  If the fault is resolved, the instruction is skipped.
+
+- A fault in the single step of a nested hit (KPROBE_REENTER) is not
+  recognised, so current_kprobe, the preempt count and IE of the probed
+  code are left as they were set up for the step.
+
+- It does not look at where the fault happened. Any fault taken on this
+  CPU while the status is KPROBE_HIT_SS resets the hit.
+
+Do what the other architectures do: only take a fault whose epc is the
+slot, point epc back at the probed instruction, restore the saved IE and
+the previous kprobe if there was one. A probed branch is emulated and the
+slot holds the instruction from its delay slot, so set the BD bit of
+Cause in that case: the fault then looks exactly like the original one,
+with epc at the branch.
+
+Also keep kprobes off the function.
+
+Fixes: c1bf207d6ee1 ("MIPS: kprobe: Add support.")
+Cc: stable@vger.kernel.org
+---
+ arch/mips/kernel/kprobes.c | 27 +++++++++++++++++++++++----
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/arch/mips/kernel/kprobes.c b/arch/mips/kernel/kprobes.c
+index db39835..9438da2 100644
+--- a/arch/mips/kernel/kprobes.c
++++ b/arch/mips/kernel/kprobes.c
+@@ -436,15 +436,34 @@ int kprobe_fault_handler(struct pt_regs *regs, int trapnr)
+ 	struct kprobe *cur = kprobe_running();
+ 	struct kprobe_ctlblk *kcb = get_kprobe_ctlblk();
+ 
+-	if (kcb->kprobe_status & KPROBE_HIT_SS) {
+-		resume_execution(cur, regs, kcb);
+-		regs->cp0_status |= kcb->kprobe_old_SR;
++	switch (kcb->kprobe_status) {
++	case KPROBE_HIT_SS:
++	case KPROBE_REENTER:
++		/* Only a fault of the instruction in the slot is ours. */
++		if (regs->cp0_epc != (unsigned long)cur->ainsn.insn)
++			break;
++
++		/*
++		 * The instruction being single-stepped has faulted.  Give
++		 * up this hit and let the fault be handled as if it came
++		 * from the probed address.  For a probed branch that is
++		 * the instruction in its delay slot.
++		 */
++		regs->cp0_epc = kcb->kprobe_saved_epc;
++		if (insn_has_delayslot(cur->opcode))
++			regs->cp0_cause |= CAUSEF_BD;
++		regs->cp0_status |= kcb->kprobe_saved_SR;
+ 
+-		reset_current_kprobe();
++		if (kcb->kprobe_status == KPROBE_REENTER)
++			restore_previous_kprobe(kcb);
++		else
++			reset_current_kprobe();
+ 		preempt_enable_no_resched();
++		break;
+ 	}
+ 	return 0;
+ }
++NOKPROBE_SYMBOL(kprobe_fault_handler);
+ 
+ /*
+  * Wrapper routine for handling exceptions.

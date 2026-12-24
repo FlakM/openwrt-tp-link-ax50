@@ -1,0 +1,73 @@
+From 1873aca3a8b3a46b051ad79217d695e4150d3358 Mon Sep 17 00:00:00 2001
+Date: Thu, 24 Dec 2026 12:10:30 +0100
+Subject: [PATCH] MIPS: kprobes: Fix probes on branches with nothing to step
+
+When the probed instruction is a branch whose delay slot holds a NOP, or
+a taken branch-likely, the branch is emulated and there is no
+instruction to single-step. kprobe_handler() then finishes the hit at
+once (SKIP_DELAYSLOT), but not completely:
+
+- prepare_singlestep() has already cleared IE in the saved Status and
+  nothing sets it again, so the probed code continues with interrupts
+  disabled;
+- current_kprobe is not reset, so each later hit on that CPU is taken
+  for a recursive one: it is counted in nmissed and its handlers do not
+  run.
+
+SKIP_DELAYSLOT is also only updated for branches. Once set, it stays set
+for the probes on other instructions that the CPU hits afterwards, and
+those "finish" without the single step: the probed instruction is never
+executed.
+
+A kprobe on an empty function is enough:
+
+  kpt_jr:
+          jr      ra
+           nop
+
+After one hit the caller runs with interrupts disabled and
+kprobe_running() is still set. The next probe hit on that CPU, on an
+"addiu sp,sp,-32", is counted as missed and the addiu is skipped, which
+ends in
+
+  Unhandled kernel unaligned access[#1]:
+  epc   : 804f24cc kpt_target+0x10/0x5c
+
+Clear the flag for each hit, and put back IE and reset current_kprobe
+where a hit ends without a single step.
+
+Fixes: 6457a396bbc2 ("MIPS Kprobes: Support branch instructions probing")
+Cc: stable@vger.kernel.org
+---
+ arch/mips/kernel/kprobes.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/mips/kernel/kprobes.c b/arch/mips/kernel/kprobes.c
+index e0718f5..db39835 100644
+--- a/arch/mips/kernel/kprobes.c
++++ b/arch/mips/kernel/kprobes.c
+@@ -247,6 +247,7 @@ static void prepare_singlestep(struct kprobe *p, struct pt_regs *regs,
+ 	int ret = 0;
+ 
+ 	regs->cp0_status &= ~ST0_IE;
++	kcb->flags &= ~SKIP_DELAYSLOT;
+ 
+ 	/* single step inline if the instruction is a break */
+ 	if (p->opcode.word == breakpoint_insn.word ||
+@@ -337,6 +338,7 @@ static int kprobe_handler(struct pt_regs *regs)
+ 			kcb->kprobe_status = KPROBE_REENTER;
+ 			if (kcb->flags & SKIP_DELAYSLOT) {
+ 				resume_execution(p, regs, kcb);
++				regs->cp0_status |= kcb->kprobe_saved_SR;
+ 				restore_previous_kprobe(kcb);
+ 				preempt_enable_no_resched();
+ 			}
+@@ -384,6 +386,8 @@ static int kprobe_handler(struct pt_regs *regs)
+ 		if (p->post_handler)
+ 			p->post_handler(p, regs, 0);
+ 		resume_execution(p, regs, kcb);
++		regs->cp0_status |= kcb->kprobe_saved_SR;
++		reset_current_kprobe();
+ 		preempt_enable_no_resched();
+ 	} else
+ 		kcb->kprobe_status = KPROBE_HIT_SS;

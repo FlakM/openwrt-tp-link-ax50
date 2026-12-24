@@ -1,0 +1,116 @@
+From a14bfd0acce42706f2bd1be7c7151a2d020a6155 Mon Sep 17 00:00:00 2001
+Date: Thu, 24 Dec 2026 12:10:28 +0100
+Subject: [PATCH] MIPS: kprobes: Handle probe hits with interrupts disabled
+
+A kprobe and a kretprobe on a function that runs in process context with
+interrupts enabled crash a 4-CPU interAptiv router (6.18, PREEMPT_NONE)
+about once in six hours:
+
+  Break instruction in kernel code[#1]:
+  CPU: 2 UID: 0 PID: 32198 Comm: kworker/u19:71
+  epc   : 62cb100c 0x62cb100c
+  ra    : 60045da4 __kretprobe_trampoline+0x0/0x1c
+  Status: 1100fc02	KERNEL EXL
+
+epc is the breakpoint that ends the out-of-line single step, IE is
+clear as prepare_singlestep() left it and ra shows that the kretprobe
+entry handler ran: the hit was handled normally, but
+post_kprobe_handler() found kprobe_running() == NULL, so nobody claimed
+the breakpoint.
+
+kprobe_handler() runs with interrupts enabled whenever the probed code
+had them enabled, and only disables preemption. The probe being handled
+is tracked in the per-CPU current_kprobe and kprobe_ctlblk from the
+first breakpoint to the second one, and code that runs on top of an
+interrupt uses the same variables:
+
+  kprobe_handler()                   current_kprobe = p
+    pre_handler()
+      <interrupt>
+        irq_exit() -> softirq -> rcu_core()
+          delayed_put_task_struct()
+            kprobe_flush_task()
+              kprobe_busy_begin()    current_kprobe = &kprobe_busy
+              kprobe_busy_end()      current_kprobe = NULL
+    prepare_singlestep()
+  <single step, breakpoint>
+  post_kprobe_handler()              kprobe_running() == NULL
+  do_trap_or_bp() -> die()
+
+kprobe_flush_task() runs for every task that exits, with or without
+kretprobe instances. It has used kprobe_busy_begin() since
+commit 9b38cc704e84 ("kretprobe: Prevent triggering kretprobe from within kprobe_flush_task").
+
+This is not the only way to lose the state. A probe hit in a softirq and
+another one in a hard interrupt on top of its handler need two levels of
+save_previous_kprobe(), which has one. A page fault with an exception
+fixup taken in an interrupt after the status became KPROBE_HIT_SS makes
+kprobe_fault_handler() reset the interrupted hit.
+
+Handle the whole hit with interrupts disabled, as arm, arm64, powerpc,
+riscv, s390 and x86 do. Disable them in kprobe_handler() before the
+per-CPU state is used and leave them disabled when the breakpoint was a
+kprobe: the exception return path restores Status from pt_regs, where
+prepare_singlestep() has cleared IE for the single step.
+post_kprobe_handler() puts the saved IE back.
+
+This relies on
+commit 11c2d1b0def3 ("MIPS: Keep interrupts as they are in breakpoint handler"):
+with it the breakpoint after the single step is taken and handled with
+interrupts off. Before it the exception stub enabled interrupts, and an
+interrupt that became pending while the handlers ran was taken right
+there, before post_kprobe_handler(), with the same result.
+
+Only breakpoints that turn out not to belong to kprobes get the previous
+interrupt state back, so kgdb, BUG() and breakpoints from user mode
+behave as before.
+
+Handlers of kprobes and kretprobes now always run with interrupts
+disabled.
+
+Tested on QEMU malta, 34Kf, 2 VPEs: a kprobe and a kretprobe on a
+function called by a kernel thread, mdelay(15) in the pre-handler and
+kernel threads exiting on the same CPU. Without the patch the kernel
+dies with the trace above in less than a second, with it 1251 hits in
+20 seconds complete, also with PREEMPT and PROVE_LOCKING.
+
+Fixes: c1bf207d6ee1 ("MIPS: kprobe: Add support.")
+Cc: stable@vger.kernel.org # 11c2d1b0def3: MIPS: Keep interrupts as they are in breakpoint handler
+---
+ arch/mips/kernel/kprobes.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/arch/mips/kernel/kprobes.c b/arch/mips/kernel/kprobes.c
+index 058f230..5fddc49 100644
+--- a/arch/mips/kernel/kprobes.c
++++ b/arch/mips/kernel/kprobes.c
+@@ -291,9 +291,21 @@ static int kprobe_handler(struct pt_regs *regs)
+ 	int ret = 0;
+ 	kprobe_opcode_t *addr;
+ 	struct kprobe_ctlblk *kcb;
++	unsigned long flags;
+ 
+ 	addr = (kprobe_opcode_t *) regs->cp0_epc;
+ 
++	/*
++	 * current_kprobe and kprobe_ctlblk describe this hit until the
++	 * out-of-line single step is over, and code that runs on top of
++	 * an interrupt may use them too, for example kprobe_flush_task()
++	 * in the RCU softirq.  Keep interrupts off for all of that time.
++	 * They stay off on return: the exception return path restores the
++	 * state of the probed context, which prepare_singlestep() masks
++	 * for the single step.
++	 */
++	local_irq_save(flags);
++
+ 	/*
+ 	 * We don't want to be preempted for the entire
+ 	 * duration of kprobe processing
+@@ -380,6 +392,7 @@ static int kprobe_handler(struct pt_regs *regs)
+ 
+ no_kprobe:
+ 	preempt_enable_no_resched();
++	local_irq_restore(flags);
+ 	return ret;
+ 
+ }
